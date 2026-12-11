@@ -94,9 +94,9 @@ if [ ! -f "$SECRETS_FILE" ]; then
   # このマシンだけに保存（.gitignore 済み）。同じ値を使い続けるため再生成しない
   node -e 'console.log(JSON.stringify({SESSION_SECRET: require("crypto").randomBytes(32).toString("base64url")}))' >"$SECRETS_FILE"
   chmod 600 "$SECRETS_FILE"
-  echo "新しい secret を生成しました（$SECRETS_FILE）"
+  echo "新しい secret を生成しました（${SECRETS_FILE}）"
 else
-  echo "既存の secret を使います（$SECRETS_FILE）"
+  echo "既存の secret を使います（${SECRETS_FILE}）"
 fi
 
 # --- migration / build / deploy ---------------------------------------------
