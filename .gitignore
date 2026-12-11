@@ -6,3 +6,6 @@ dist/
 !.dev.vars.example
 *.tsbuildinfo
 coverage/
+
+# scripts/deploy.sh が生成する secret（コミットしない）
+.secrets.*.json

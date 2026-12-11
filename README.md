@@ -181,6 +181,21 @@ secret はソースコードにも `wrangler.jsonc` にも書きません。ロ�
 
 コマンドは `apps/worker` で実行します。ここでは staging の例を示します。production は `staging` を `production` に読み替えてください。最初に `pnpm exec wrangler login` が必要です。
 
+### かんたんデプロイ（おすすめ）
+
+次の1コマンドで、ログイン → D1・R2・Queue の作成 → `wrangler.jsonc` の `database_id` の書き換え → `SESSION_SECRET` の生成 → migration の適用 → ビルド → デプロイ までを行います。何度実行しても安全です。
+
+```bash
+bash scripts/deploy.sh            # staging
+bash scripts/deploy.sh production # production
+```
+
+- 必要なもの：Node.js 22 以上。pnpm がなくても `npx` 経由で動きます。
+- `SESSION_SECRET` は `apps/worker/.secrets.<env>.json` に生成し、デプロイ時に `--secrets-file` で登録します（このファイルは `.gitignore` 済み）。
+- 書き換えた `wrangler.jsonc` の `database_id` はコミットしてかまいません（秘密情報ではありません）。
+
+以下は、同じことを手で行う場合の手順です。
+
 ### 1. リソースを作る（初回のみ）
 
 ```bash
