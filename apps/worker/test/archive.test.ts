@@ -33,6 +33,7 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
       id,
       name: `Player ${order}`,
       order,
+      team: 0,
       tokenHash: await sha256Hex(`token-${completionId}-${id}`),
     })),
   );
@@ -43,6 +44,7 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
     startedAt: 1_000,
     finishedAt: 2_000,
     roundCount: 3,
+    teamCount: 1,
     players,
   };
   const payload: CompletionPayload = {
@@ -51,6 +53,7 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
       {
         round: 0,
         chain,
+        team: 0,
         playerId: `p${chain}`,
         kind: "write",
         text: "cat",
@@ -60,6 +63,7 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
       {
         round: 1,
         chain,
+        team: 0,
         playerId: `p${1 - chain}`,
         kind: "draw",
         text: null,
@@ -69,6 +73,7 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
       {
         round: 2,
         chain,
+        team: 0,
         playerId: `p${chain}`,
         kind: "guess",
         text: "dog",
@@ -76,6 +81,8 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
         segments: null,
       },
     ]),
+    votes: [],
+    scores: [],
   };
   return { msg, payload };
 }
@@ -250,7 +257,7 @@ describe("full game: queue -> D1/R2 -> results", () => {
     expect(await svg!.text()).toContain("<path");
 
     // A reconnecting player sees the finished game and archive status.
-    clients[0]!.send({ type: "hello", lastSeq: null });
+    clients[0]!.send({ type: "hello", lastSeq: null, stream: null });
     const snap = await clients[0]!.next(isSnapshot);
     expect(snap.snapshot.room).toMatchObject({ status: "finished", archiveStatus: "complete" });
 

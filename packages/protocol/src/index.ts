@@ -12,8 +12,10 @@ import { z } from "zod";
 // ---------------------------------------------------------------------------
 
 export const LIMITS = {
-  minPlayers: 2,
-  maxPlayers: 8,
+  /** Every team needs at least this many players to start. */
+  minPlayersPerTeam: 2,
+  maxPlayersPerTeam: 8,
+  maxTeams: 4,
   minRounds: 3,
   nameMaxLength: 20,
   textMaxLength: 80,
@@ -34,6 +36,17 @@ export const LIMITS = {
   /** Max events returned as a delta on reconnect before falling back to a snapshot. */
   maxDeltaEvents: 500,
 } as const;
+
+/** Fixed team identities; a room uses the first `teamCount` of them. */
+export const TEAMS = [
+  { name: "ピンク", color: "#ff3d7f" },
+  { name: "みずいろ", color: "#1ec8ff" },
+  { name: "きいろ", color: "#ffd23f" },
+  { name: "みどり", color: "#3ddc84" },
+] as const;
+
+export const maxPlayersFor = (teamCount: number) => teamCount * LIMITS.maxPlayersPerTeam;
+export const minPlayersFor = (teamCount: number) => teamCount * LIMITS.minPlayersPerTeam;
 
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 6;
@@ -57,7 +70,7 @@ export const colorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const roundKindSchema = z.enum(["write", "draw", "guess"]);
 export type RoundKind = z.infer<typeof roundKindSchema>;
 
-export const roomStatusSchema = z.enum(["lobby", "playing", "finished"]);
+export const roomStatusSchema = z.enum(["lobby", "playing", "voting", "finished"]);
 export type RoomStatus = z.infer<typeof roomStatusSchema>;
 
 export const archiveStatusSchema = z.enum(["pending", "complete", "failed"]);
@@ -105,10 +118,15 @@ export function segmentPointCount(segments: readonly Segment[]): number {
 // HTTP API
 // ---------------------------------------------------------------------------
 
-export const createRoomRequestSchema = z.object({ name: playerNameSchema });
+export const teamCountSchema = z.number().int().min(1).max(LIMITS.maxTeams);
+
+export const createRoomRequestSchema = z.object({
+  name: playerNameSchema,
+  teamCount: teamCountSchema.default(2),
+});
 export const joinRoomRequestSchema = z.object({ name: playerNameSchema });
 
-export type CreateRoomRequest = z.infer<typeof createRoomRequestSchema>;
+export type CreateRoomRequest = z.input<typeof createRoomRequestSchema>;
 export type JoinRoomRequest = z.infer<typeof joinRoomRequestSchema>;
 
 export interface PlayerCredentials {
@@ -139,9 +157,20 @@ export interface GameResultEntry {
 
 export interface GameResultChain {
   chain: number;
+  team: number;
   ownerId: string;
   ownerName: string;
+  /** Judgments from other teams: how many said the message got through. */
+  judgments: { yes: number; total: number };
   entries: GameResultEntry[];
+}
+
+export interface TeamScore {
+  team: number;
+  /** Percentage (0-100) of "got through" judgments the team's chains received. */
+  score: number;
+  /** 1 = winner. Teams with equal scores share a rank. */
+  rank: number;
 }
 
 export interface GameResult {
@@ -150,7 +179,10 @@ export interface GameResult {
   roomCode: string;
   startedAt: number;
   finishedAt: number;
-  players: { id: string; name: string }[];
+  teamCount: number;
+  players: { id: string; name: string; team: number }[];
+  /** Empty until `status` is `complete`, and for single-team games. */
+  teams: TeamScore[];
   /** Empty until `status` is `complete`. */
   chains: GameResultChain[];
 }
@@ -159,28 +191,52 @@ export interface GameResult {
 // WebSocket: client -> server
 // ---------------------------------------------------------------------------
 
+const roundSchema = z.number().int().min(0);
+const chainSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(LIMITS.maxTeams * LIMITS.maxPlayersPerTeam);
+
 export const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("hello"),
     /** Last sequence number the client has applied, or null for a fresh client. */
     lastSeq: z.number().int().min(0).nullable(),
+    /** The event stream (team) `lastSeq` belongs to. */
+    stream: z
+      .number()
+      .int()
+      .min(0)
+      .max(LIMITS.maxTeams - 1)
+      .nullable(),
   }),
   z.object({ type: z.literal("start") }),
+  z.object({ type: z.literal("set_teams"), teamCount: teamCountSchema }),
   z.object({
     type: z.literal("stroke"),
-    round: z.number().int().min(0),
+    round: roundSchema,
     batchId: idSchema,
     segments: z.array(segmentSchema).min(1).max(LIMITS.maxSegmentsPerBatch),
   }),
   z.object({
     type: z.literal("clear"),
-    round: z.number().int().min(0),
+    round: roundSchema,
     batchId: idSchema,
   }),
   z.object({
     type: z.literal("submit"),
-    round: z.number().int().min(0),
+    round: roundSchema,
     text: z.string().trim().min(1).max(LIMITS.textMaxLength).optional(),
+  }),
+  /** Judge a chain of another team: did the first prompt survive to the end? */
+  z.object({ type: z.literal("vote"), chain: chainSchema, success: z.boolean() }),
+  z.object({
+    type: z.literal("view_chains"),
+    chains: z
+      .array(chainSchema)
+      .min(1)
+      .max(LIMITS.maxTeams * LIMITS.maxPlayersPerTeam),
   }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -192,14 +248,21 @@ export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export interface PublicPlayer {
   id: string;
   name: string;
+  /** Join order across the room. Also the id of the chain this player starts. */
   order: number;
+  team: number;
   connected: boolean;
 }
 
-/** Events carry a server-assigned, strictly increasing `seq` per room. */
+/**
+ * Events carry a server-assigned, strictly increasing `seq`. Each team has its
+ * own stream: room-wide events appear in every stream, drawing events only in
+ * the drawer's team stream.
+ */
 export type RoomEventBody =
   | { type: "player_joined"; player: PublicPlayer }
   | { type: "presence"; playerId: string; connected: boolean }
+  | { type: "teams_changed"; teamCount: number }
   | { type: "game_started"; completionId: string; roundCount: number }
   | { type: "round_started"; round: number; kind: RoundKind; deadline: number }
   | { type: "submitted"; round: number; playerId: string }
@@ -212,6 +275,9 @@ export type RoomEventBody =
       segments: Segment[];
     }
   | { type: "cleared"; round: number; chain: number; playerId: string; batchId: string }
+  | { type: "voting_started"; deadline: number }
+  /** The player has judged every chain of the other teams. */
+  | { type: "voted"; playerId: string }
   | { type: "game_finished"; completionId: string }
   | { type: "archive"; completionId: string; status: ArchiveStatus };
 
@@ -219,8 +285,10 @@ export type RoomEvent = RoomEventBody & { seq: number; at: number };
 
 /** Event types after which a client must reload a snapshot (per-player data changes). */
 export const SNAPSHOT_BOUNDARY_EVENTS: ReadonlySet<RoomEventBody["type"]> = new Set([
+  "teams_changed",
   "game_started",
   "round_started",
+  "voting_started",
   "game_finished",
 ]);
 
@@ -244,33 +312,78 @@ export interface LiveCanvas {
   segments: Segment[];
 }
 
+/** One chain at a glance: how the first prompt ended up. */
+export interface ChainSummary {
+  chain: number;
+  team: number;
+  ownerId: string;
+  first: string | null;
+  last: { kind: RoundKind; text: string | null };
+}
+
+export interface ChainEntry {
+  round: number;
+  playerId: string;
+  kind: RoundKind;
+  text: string | null;
+  timedOut: boolean;
+  segments: Segment[] | null;
+}
+
+export interface ChainDetail {
+  chain: number;
+  team: number;
+  ownerId: string;
+  entries: ChainEntry[];
+}
+
+export interface TeamStanding {
+  team: number;
+  size: number;
+  /** Known once the game has finished (multi-team games only). */
+  score: number | null;
+  rank: number | null;
+}
+
 export interface RoomSnapshot {
+  /** Last seq of the viewer's stream. */
   seq: number;
+  /** The viewer's event stream (their team). */
+  stream: number;
   serverTime: number;
   room: {
     code: string;
     status: RoomStatus;
     hostId: string;
+    teamCount: number;
     round: number | null;
     roundCount: number | null;
     roundKind: RoundKind | null;
+    /** Deadline of the current round or of the voting phase. */
     deadline: number | null;
-    /** When the current round started (for progress displays). */
+    /** When the current round / voting started (for progress displays). */
     roundStartedAt: number | null;
     completionId: string | null;
     archiveStatus: ArchiveStatus | null;
   };
+  /** `submitted` means "voted" during the voting phase. */
   players: (PublicPlayer & { submitted: boolean })[];
-  you: { playerId: string };
+  teams: TeamStanding[];
+  you: { playerId: string; team: number };
   task: Task | null;
-  /** Live drawings of the current draw round (everyone's canvas). */
+  /** Live drawings of the viewer's team in the current draw round. */
   canvases: LiveCanvas[];
+  /** Voting and finished phases: every chain of the room. */
+  chains: ChainSummary[] | null;
+  /** This player's judgments so far. */
+  myVotes: { chain: number; success: boolean }[];
 }
 
 export type ServerMessage =
   | { type: "sync"; mode: "snapshot"; snapshot: RoomSnapshot }
   | { type: "sync"; mode: "delta"; fromSeq: number; events: RoomEvent[] }
   | { type: "event"; event: RoomEvent }
+  | { type: "chains"; chains: ChainDetail[] }
   | { type: "error"; code: ErrorCode; message: string; ref?: string };
 
 export type ErrorCode =
@@ -282,14 +395,16 @@ export type ErrorCode =
   | "wrong_round"
   | "already_submitted"
   | "invalid_state"
-  | "drawing_too_large";
+  | "drawing_too_large"
+  | "own_team";
 
 // ---------------------------------------------------------------------------
 // Game rules shared by client and server
 // ---------------------------------------------------------------------------
 
-export function roundCountFor(players: number): number {
-  return Math.max(players, LIMITS.minRounds);
+/** All teams play the same number of rounds, sized for the largest team. */
+export function roundCountFor(largestTeam: number): number {
+  return Math.max(largestTeam, LIMITS.minRounds);
 }
 
 export function roundKind(round: number): RoundKind {
@@ -297,7 +412,17 @@ export function roundKind(round: number): RoundKind {
   return round % 2 === 1 ? "draw" : "guess";
 }
 
-/** Chain (book) a player works on in a given round. */
+/** Position (within the team) of the chain a player works on in a given round. */
 export function chainFor(playerOrder: number, round: number, players: number): number {
   return (((playerOrder - round) % players) + players) % players;
+}
+
+/** Score of a team: percentage of "got through" judgments, rounded. */
+export function judgmentScore(yes: number, total: number): number {
+  return total === 0 ? 0 : Math.round((yes / total) * 100);
+}
+
+/** Ranks scores so that ties share a rank (1, 1, 3). */
+export function rankScores(scores: readonly number[]): number[] {
+  return scores.map((s) => 1 + scores.filter((o) => o > s).length);
 }

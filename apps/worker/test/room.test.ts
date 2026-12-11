@@ -85,7 +85,7 @@ describe("rooms and authentication", () => {
     expect(late.status).toBe(409);
 
     const host = await createRoom("H");
-    for (let i = 1; i < LIMITS.maxPlayers; i++) await joinRoom(host.code, `P${i}`);
+    for (let i = 1; i < LIMITS.maxPlayersPerTeam; i++) await joinRoom(host.code, `P${i}`);
     const full = await api(`/api/rooms/${host.code}/join`, {
       method: "POST",
       body: JSON.stringify({ name: "Extra" }),
@@ -114,7 +114,7 @@ describe("broadcast and isolation", () => {
 
     const snap1 = await startGame(room1.clients);
     expect(snap1[0]!.players).toHaveLength(3);
-    room2.clients[0]!.send({ type: "hello", lastSeq: null });
+    room2.clients[0]!.send({ type: "hello", lastSeq: null, stream: null });
     const snap2 = await room2.clients[0]!.snapshot();
     expect(snap2.room.status).toBe("lobby");
     expect(snap2.players.map((p) => p.name)).toEqual(["A2", "B2"]);
@@ -207,7 +207,8 @@ describe("server-side turn validation", () => {
   it("rate limits a connection that floods the server", async () => {
     const { clients } = await setupRoom(["A", "B"]);
     const a = clients[0]!;
-    for (let i = 0; i < LIMITS.rateBurst + 20; i++) a.send({ type: "hello", lastSeq: 0 });
+    for (let i = 0; i < LIMITS.rateBurst + 20; i++)
+      a.send({ type: "hello", lastSeq: 0, stream: 0 });
     expect((await a.error()).code).toBe("rate_limited");
   });
 

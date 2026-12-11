@@ -1,4 +1,4 @@
-import type { ArchiveStatus, RoundKind } from "@dt/protocol";
+import type { ArchiveStatus, RoundKind, TeamScore } from "@dt/protocol";
 import type { CompletionMessage } from "../archive/types";
 
 export interface GameRow {
@@ -9,6 +9,7 @@ export interface GameRow {
   last_error: string | null;
   player_count: number;
   round_count: number;
+  team_count: number;
   started_at: number;
   finished_at: number;
   archive_key: string | null;
@@ -23,16 +24,37 @@ export interface EntryRow {
   text: string | null;
   image_key: string | null;
   timed_out: number;
+  team_index: number;
 }
 
 export interface PlayerRow {
   player_id: string;
   name: string;
   player_order: number;
+  team_index: number;
+}
+
+export interface TeamRow {
+  team_index: number;
+  score: number;
+  team_rank: number;
+}
+
+export interface VoteCountRow {
+  chain_index: number;
+  yes: number;
+  total: number;
+}
+
+export interface SavedVote {
+  voterId: string;
+  chain: number;
+  success: boolean;
 }
 
 export interface SavedEntry {
   chain: number;
+  team: number;
   round: number;
   playerId: string;
   kind: RoundKind;
@@ -62,8 +84,8 @@ export class GamesRepository {
       this.db
         .prepare(
           `INSERT INTO games (completion_id, room_code, status, attempts, player_count, round_count,
-             started_at, finished_at, updated_at)
-           VALUES (?1, ?2, 'pending', 1, ?3, ?4, ?5, ?6, ?7)
+             team_count, started_at, finished_at, updated_at)
+           VALUES (?1, ?2, 'pending', 1, ?3, ?4, ?8, ?5, ?6, ?7)
            ON CONFLICT (completion_id) DO UPDATE SET
              attempts = games.attempts + 1,
              status = CASE WHEN games.status = 'complete' THEN 'complete' ELSE 'pending' END,
@@ -77,44 +99,64 @@ export class GamesRepository {
           msg.startedAt,
           msg.finishedAt,
           now,
+          msg.teamCount,
         ),
       ...msg.players.map((p) =>
         this.db
           .prepare(
-            `INSERT INTO game_players (completion_id, player_id, name, player_order, token_hash)
-             VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+            `INSERT INTO game_players (completion_id, player_id, name, player_order, team_index,
+               token_hash)
+             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
           )
-          .bind(msg.completionId, p.id, p.name, p.order, p.tokenHash),
+          .bind(msg.completionId, p.id, p.name, p.order, p.team, p.tokenHash),
       ),
     ];
     await this.db.batch(statements);
   }
 
-  /** Writes all entries and marks the game complete, atomically. */
+  /** Writes entries, votes and scores and marks the game complete, atomically. */
   async complete(
     completionId: string,
-    entries: SavedEntry[],
+    result: { entries: SavedEntry[]; votes: SavedVote[]; scores: TeamScore[] },
     archiveKey: string,
     now: number,
   ): Promise<void> {
+    const { entries, votes, scores } = result;
     await this.db.batch([
       ...entries.map((e) =>
         this.db
           .prepare(
-            `INSERT INTO game_entries (completion_id, chain_index, round_index, player_id, kind, text,
-               image_key, timed_out)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+            `INSERT INTO game_entries (completion_id, chain_index, round_index, team_index, player_id,
+               kind, text, image_key, timed_out)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
           )
           .bind(
             completionId,
             e.chain,
             e.round,
+            e.team,
             e.playerId,
             e.kind,
             e.text,
             e.imageKey,
             e.timedOut ? 1 : 0,
           ),
+      ),
+      ...votes.map((v) =>
+        this.db
+          .prepare(
+            `INSERT INTO game_votes (completion_id, voter_id, chain_index, success)
+             VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+          )
+          .bind(completionId, v.voterId, v.chain, v.success ? 1 : 0),
+      ),
+      ...scores.map((t) =>
+        this.db
+          .prepare(
+            `INSERT INTO game_teams (completion_id, team_index, score, team_rank) VALUES (?, ?, ?, ?)
+             ON CONFLICT DO NOTHING`,
+          )
+          .bind(completionId, t.team, t.score, t.rank),
       ),
       this.db
         .prepare(
@@ -146,7 +188,7 @@ export class GamesRepository {
   async players(completionId: string): Promise<PlayerRow[]> {
     const { results } = await this.db
       .prepare(
-        "SELECT player_id, name, player_order FROM game_players WHERE completion_id = ? ORDER BY player_order",
+        "SELECT player_id, name, player_order, team_index FROM game_players WHERE completion_id = ? ORDER BY player_order",
       )
       .bind(completionId)
       .all<PlayerRow>();
@@ -156,11 +198,33 @@ export class GamesRepository {
   async entries(completionId: string): Promise<EntryRow[]> {
     const { results } = await this.db
       .prepare(
-        `SELECT chain_index, round_index, player_id, kind, text, image_key, timed_out
+        `SELECT chain_index, round_index, team_index, player_id, kind, text, image_key, timed_out
          FROM game_entries WHERE completion_id = ? ORDER BY chain_index, round_index`,
       )
       .bind(completionId)
       .all<EntryRow>();
+    return results;
+  }
+
+  async teams(completionId: string): Promise<TeamRow[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT team_index, score, team_rank FROM game_teams WHERE completion_id = ? ORDER BY team_index",
+      )
+      .bind(completionId)
+      .all<TeamRow>();
+    return results;
+  }
+
+  async voteCounts(completionId: string): Promise<VoteCountRow[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT chain_index, SUM(success) AS yes, COUNT(*) AS total FROM game_votes
+         WHERE completion_id = ?
+         GROUP BY chain_index`,
+      )
+      .bind(completionId)
+      .all<VoteCountRow>();
     return results;
   }
 }

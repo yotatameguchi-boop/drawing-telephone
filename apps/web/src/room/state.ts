@@ -7,6 +7,9 @@ export function applyEvent(snap: RoomSnapshot, event: RoomEvent): RoomSnapshot {
     case "player_joined":
       if (!snap.players.some((p) => p.id === event.player.id)) {
         next.players = [...snap.players, { ...event.player, submitted: false }];
+        next.teams = snap.teams.map((t) =>
+          t.team === event.player.team ? { ...t, size: t.size + 1 } : t,
+        );
       }
       break;
     case "presence":
@@ -38,11 +41,20 @@ export function applyEvent(snap: RoomSnapshot, event: RoomEvent): RoomSnapshot {
         );
       }
       break;
+    case "voted":
+      if (snap.room.status === "voting") {
+        next.players = snap.players.map((p) =>
+          p.id === event.playerId ? { ...p, submitted: true } : p,
+        );
+      }
+      break;
     case "archive":
       next.room = { ...snap.room, archiveStatus: event.status };
       break;
+    case "teams_changed":
     case "game_started":
     case "round_started":
+    case "voting_started":
     case "game_finished":
       // A per-player snapshot follows these events.
       break;

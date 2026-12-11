@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { GameResult } from "@dt/protocol";
 import { ApiRequestError, api, loadHistory } from "../api";
 import { navigate } from "../router";
-import { Avatar, WaitingDots } from "../ui";
+import { Scoreboard } from "../room/teams";
+import { Avatar, TeamBadge, WaitingDots, teamColor } from "../ui";
 
 export function ResultsPage({ completionId }: { completionId: string }) {
   const token = loadHistory().find((h) => h.completionId === completionId)?.token;
@@ -64,6 +65,17 @@ export function ResultsPage({ completionId }: { completionId: string }) {
     );
   }
   const order = new Map(result.players.map((p, i) => [p.id, i]));
+  const teamMode = result.teamCount > 1;
+  // Group chains by team (stable inside a team) so teams read as blocks.
+  const chains = teamMode
+    ? [...result.chains].sort((a, b) => a.team - b.team || a.chain - b.chain)
+    : result.chains;
+  const standings = result.teams.map((t) => ({
+    ...t,
+    members: result.players
+      .filter((p) => p.team === t.team)
+      .map((p) => ({ ...p, order: order.get(p.id) ?? 0 })),
+  }));
   return (
     <div className="results">
       <header className="results-header">
@@ -71,11 +83,26 @@ export function ResultsPage({ completionId }: { completionId: string }) {
         <h1>どう伝わった？</h1>
         <p className="muted">{new Date(result.finishedAt).toLocaleString()}</p>
       </header>
-      {result.chains.map((chain, ci) => (
-        <section key={chain.chain} className={`chain chain-${ci % 4}`}>
+      {teamMode && standings.length > 0 && (
+        <div className="card">
+          <Scoreboard standings={standings} />
+        </div>
+      )}
+      {chains.map((chain, ci) => (
+        <section
+          key={chain.chain}
+          className={`chain chain-${ci % 4} ${teamMode ? "chain-team" : ""}`}
+          style={teamMode ? ({ "--team": teamColor(chain.team) } as CSSProperties) : undefined}
+        >
           <h2>
+            {teamMode && <TeamBadge team={chain.team} small />}
             <Avatar name={chain.ownerName} order={order.get(chain.ownerId) ?? 0} size={36} />
             {chain.ownerName} さんのお題から
+            {teamMode && chain.judgments.total > 0 && (
+              <span className="judged">
+                ⭕ {chain.judgments.yes}/{chain.judgments.total}
+              </span>
+            )}
           </h2>
           <ol className="story">
             {chain.entries.map((e, i) => (

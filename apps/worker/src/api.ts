@@ -106,7 +106,7 @@ app.use(async (c, next) => {
 app.get("/health", (c) => c.json({ ok: true, environment: c.env.ENVIRONMENT }));
 
 app.post("/rooms", async (c) => {
-  const { name } = await readBody(c, createRoomRequestSchema);
+  const { name, teamCount } = await readBody(c, createRoomRequestSchema);
   sessionSecret(c.env); // fail fast on misconfiguration
   const rooms = new RoomsRepository(c.env.DB);
   const ns = roomNamespace(c.env);
@@ -116,7 +116,7 @@ app.post("/rooms", async (c) => {
     const code = randomString(ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH);
     const id = ns.newUniqueId();
     if (!(await rooms.claim(code, id.toString(), now, expiresAt))) continue;
-    const result = await ns.get(id).initialize(code, name);
+    const result = await ns.get(id).initialize(code, name, teamCount);
     if (!result.ok) {
       await rooms.release(code, id.toString());
       throw rpcError(result);
@@ -167,7 +167,16 @@ app.get("/games/:id", async (c) => {
   const players = await games.players(id);
   const names = new Map(players.map((p) => [p.player_id, p.name]));
   const chains: GameResultChain[] = [];
+  let teams: GameResult["teams"] = [];
   if (game.status === "complete") {
+    teams = (await games.teams(id)).map((t) => ({
+      team: t.team_index,
+      score: t.score,
+      rank: t.team_rank,
+    }));
+    const judgments = new Map(
+      (await games.voteCounts(id)).map((v) => [v.chain_index, { yes: v.yes, total: v.total }]),
+    );
     const secret = sessionSecret(c.env);
     // Rounded so that URLs (and the browser cache) are stable for a few minutes.
     const exp = Math.ceil((Date.now() + IMAGE_URL_TTL_MS) / 300_000) * 300_000;
@@ -177,6 +186,8 @@ app.get("/games/:id", async (c) => {
         const owner = players.find((p) => p.player_order === e.chain_index);
         chain = chains[e.chain_index] = {
           chain: e.chain_index,
+          team: e.team_index,
+          judgments: judgments.get(e.chain_index) ?? { yes: 0, total: 0 },
           ownerId: owner?.player_id ?? "",
           ownerName: owner?.name ?? "",
           entries: [],
@@ -204,7 +215,9 @@ app.get("/games/:id", async (c) => {
     roomCode: game.room_code,
     startedAt: game.started_at,
     finishedAt: game.finished_at,
-    players: players.map((p) => ({ id: p.player_id, name: p.name })),
+    teamCount: game.team_count,
+    players: players.map((p) => ({ id: p.player_id, name: p.name, team: p.team_index })),
+    teams,
     chains: chains.filter(Boolean),
   };
   return c.json(body);

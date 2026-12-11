@@ -41,6 +41,7 @@
     "ENVIRONMENT": "development",
     "WRITE_SECONDS": "45",
     "DRAW_SECONDS": "90",
+    "VOTE_SECONDS": "60",
     "ROOM_TTL_HOURS": "24",
   },
   // SESSION_SECRET is a secret: `.dev.vars` locally, `wrangler secret put` remotely.
@@ -79,6 +80,7 @@
         "ENVIRONMENT": "staging",
         "WRITE_SECONDS": "45",
         "DRAW_SECONDS": "90",
+        "VOTE_SECONDS": "60",
         "ROOM_TTL_HOURS": "24",
       },
       "secrets": { "required": ["SESSION_SECRET"] },
@@ -118,6 +120,7 @@
         "ENVIRONMENT": "production",
         "WRITE_SECONDS": "45",
         "DRAW_SECONDS": "90",
+        "VOTE_SECONDS": "60",
         "ROOM_TTL_HOURS": "24",
       },
       "secrets": { "required": ["SESSION_SECRET"] },

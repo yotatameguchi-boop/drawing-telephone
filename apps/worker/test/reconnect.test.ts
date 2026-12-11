@@ -101,7 +101,7 @@ describe("reconnect", () => {
 
     // Simulate history pruning: the delta is no longer available.
     await runInDurableObject(await stubFor(code), (_i, state) => {
-      state.storage.sql.exec("DELETE FROM events WHERE seq <= 5");
+      state.storage.sql.exec("DELETE FROM stream_events WHERE seq <= 5");
     });
     const pruned = await TestClient.connect(creds[1]!, 2);
     const snap = await pruned.snapshot();

@@ -17,8 +17,11 @@ export async function api(path: string, init: RequestInit & { token?: string } =
   return SELF.fetch(`${BASE}${path}`, { ...init, headers });
 }
 
-export async function createRoom(name: string): Promise<PlayerCredentials> {
-  const res = await api("/api/rooms", { method: "POST", body: JSON.stringify({ name }) });
+export async function createRoom(name: string, teamCount = 1): Promise<PlayerCredentials> {
+  const res = await api("/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name, teamCount }),
+  });
   if (res.status !== 201) throw new Error(`create failed: ${res.status} ${await res.text()}`);
   return res.json();
 }
@@ -65,12 +68,16 @@ export class TestClient {
     });
   }
 
-  static async connect(creds: PlayerCredentials, lastSeq: number | null = null) {
+  static async connect(
+    creds: PlayerCredentials,
+    lastSeq: number | null = null,
+    stream: number | null = lastSeq === null ? null : 0,
+  ) {
     const res = await openSocket(creds.code, await ticketFor(creds));
     if (res.status !== 101 || !res.webSocket) throw new Error(`upgrade failed: ${res.status}`);
     res.webSocket.accept();
     const client = new TestClient(creds, res.webSocket);
-    client.send({ type: "hello", lastSeq });
+    client.send({ type: "hello", lastSeq, stream });
     return client;
   }
 
@@ -159,8 +166,8 @@ export function segment(strokeId: string, points: number[]): Segment {
 }
 
 /** Creates a room with `names.length` players, all connected and synced. */
-export async function setupRoom(names: string[]) {
-  const host = await createRoom(names[0]!);
+export async function setupRoom(names: string[], teamCount = 1) {
+  const host = await createRoom(names[0]!, teamCount);
   const creds = [host];
   for (const name of names.slice(1)) creds.push(await joinRoom(host.code, name));
   const clients: TestClient[] = [];
@@ -205,7 +212,7 @@ export async function playRound(
       c.next(
         (m) =>
           isSnapshot(m) &&
-          (m.snapshot.room.round === round + 1 || m.snapshot.room.status === "finished"),
+          (m.snapshot.room.round === round + 1 || m.snapshot.room.status !== "playing"),
       ),
     ),
   );

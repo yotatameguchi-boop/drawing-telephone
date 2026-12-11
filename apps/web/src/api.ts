@@ -27,8 +27,11 @@ async function request<T>(path: string, init: RequestInit & { token?: string } =
 }
 
 export const api = {
-  createRoom: (name: string) =>
-    request<PlayerCredentials>("/api/rooms", { method: "POST", body: JSON.stringify({ name }) }),
+  createRoom: (name: string, teamCount: number) =>
+    request<PlayerCredentials>("/api/rooms", {
+      method: "POST",
+      body: JSON.stringify({ name, teamCount }),
+    }),
   joinRoom: (code: string, name: string) =>
     request<PlayerCredentials>(`/api/rooms/${code}/join`, {
       method: "POST",

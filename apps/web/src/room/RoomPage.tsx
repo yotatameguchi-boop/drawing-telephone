@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { LIMITS, type PlayerCredentials, type RoomSnapshot, type Segment } from "@dt/protocol";
 import {
   ApiRequestError,
@@ -13,7 +13,9 @@ import {
 import { DrawingCanvas } from "../canvas/DrawingCanvas";
 import { DrawingView } from "../canvas/DrawingView";
 import { navigate } from "../router";
-import { Avatar, Confetti, TimerRing, WaitingDots } from "../ui";
+import { Avatar, Confetti, TeamBadge, TimerRing, WaitingDots, teamColor } from "../ui";
+import { Lobby, Scoreboard, Voting, standingsFromSnapshot } from "./teams";
+import { useCountdown } from "./useCountdown";
 import { useRoom, type RoomConnection } from "./useRoom";
 
 export function RoomPage({ code }: { code: string }) {
@@ -117,12 +119,14 @@ function Room({ creds }: { creds: PlayerCredentials }) {
         <span className="room-code-small">
           ROOM <strong>{snapshot.room.code}</strong>
         </span>
+        {snapshot.room.teamCount > 1 && <TeamBadge team={snapshot.you.team} />}
         <ConnectionBadge status={status} />
       </header>
       {conn.lastError && <p className="toast-error small">{conn.lastError}</p>}
-      <PlayerList snapshot={snapshot} />
+      {snapshot.room.status !== "lobby" && <PlayerList snapshot={snapshot} />}
       {snapshot.room.status === "lobby" && <Lobby conn={conn} snapshot={snapshot} />}
       {snapshot.room.status === "playing" && <Round conn={conn} snapshot={snapshot} />}
+      {snapshot.room.status === "voting" && <Voting conn={conn} snapshot={snapshot} />}
       {snapshot.room.status === "finished" && <Finished snapshot={snapshot} />}
     </div>
   );
@@ -144,13 +148,15 @@ function ConnectionBadge({ status }: { status: RoomConnection["status"] }) {
 }
 
 function PlayerList({ snapshot }: { snapshot: RoomSnapshot }) {
-  const playing = snapshot.room.status === "playing";
+  const playing = snapshot.room.status === "playing" || snapshot.room.status === "voting";
+  const teams = snapshot.room.teamCount > 1;
   return (
     <ul className="players">
       {snapshot.players.map((p) => (
         <li
           key={p.id}
-          className={`player ${p.connected ? "" : "offline"} ${p.id === snapshot.you.playerId ? "me" : ""}`}
+          className={`player ${p.connected ? "" : "offline"} ${p.id === snapshot.you.playerId ? "me" : ""} ${teams ? "has-team" : ""}`}
+          style={teams ? ({ "--team": teamColor(p.team) } as CSSProperties) : undefined}
         >
           <span className="player-avatar">
             <Avatar name={p.name} order={p.order} dim={!p.connected} />
@@ -169,72 +175,6 @@ function PlayerList({ snapshot }: { snapshot: RoomSnapshot }) {
       ))}
     </ul>
   );
-}
-
-function Lobby({ conn, snapshot }: { conn: RoomConnection; snapshot: RoomSnapshot }) {
-  const isHost = snapshot.you.playerId === snapshot.room.hostId;
-  const enough = snapshot.players.length >= LIMITS.minPlayers;
-  const link = `${location.origin}/r/${snapshot.room.code}`;
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // clipboard unavailable: the link is still visible
-    }
-  };
-  return (
-    <div className="card lobby pop-in">
-      <p className="eyebrow">友だちにこのコードを伝えてね</p>
-      <div className="big-code" aria-label={`部屋コード ${snapshot.room.code}`}>
-        {[...snapshot.room.code].map((ch, i) => (
-          <span key={i} style={{ animationDelay: `${i * 0.07}s` }}>
-            {ch}
-          </span>
-        ))}
-      </div>
-      <div className="share">
-        <input
-          readOnly
-          value={link}
-          onFocus={(e) => e.currentTarget.select()}
-          aria-label="招待リンク"
-        />
-        <button type="button" className="btn btn-yellow" onClick={copy}>
-          {copied ? "コピーした！" : "リンクをコピー"}
-        </button>
-      </div>
-      <p className="lobby-count">
-        いま <strong>{snapshot.players.length}</strong> 人 / 最大 {LIMITS.maxPlayers} 人
-      </p>
-      {isHost ? (
-        <button
-          className="btn btn-pink btn-xl"
-          onClick={() => conn.send({ type: "start" })}
-          disabled={!enough}
-        >
-          {enough ? "ゲームスタート！" : `あと${LIMITS.minPlayers - snapshot.players.length}人必要`}
-        </button>
-      ) : (
-        <p className="waiting">
-          ホストがスタートするのを待っています
-          <WaitingDots />
-        </p>
-      )}
-    </div>
-  );
-}
-
-function useCountdown(deadline: number | null, offset: number): number | null {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, []);
-  if (deadline === null) return null;
-  return Math.max(0, Math.ceil((deadline - (now + offset)) / 1000));
 }
 
 const ROUND_COPY = {
@@ -389,11 +329,13 @@ function LiveCanvases({ snapshot }: { snapshot: RoomSnapshot }) {
 
 function Finished({ snapshot }: { snapshot: RoomSnapshot }) {
   const { completionId, archiveStatus } = snapshot.room;
+  const standings = standingsFromSnapshot(snapshot);
   return (
     <div className="card finished pop-in">
       <Confetti />
       <p className="eyebrow">GAME OVER</p>
       <h2 className="finished-title">おつかれさま！</h2>
+      {standings && <Scoreboard standings={standings} />}
       {archiveStatus === "complete" ? (
         <button className="btn btn-pink btn-xl" onClick={() => navigate(`/games/${completionId}`)}>
           結果を見る 🎉

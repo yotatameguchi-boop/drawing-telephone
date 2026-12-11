@@ -54,6 +54,44 @@ const MIGRATIONS: string[] = [
     updated_at INTEGER NOT NULL
   );
   `,
+  // v2: teams, per-team event streams and voting.
+  `
+  ALTER TABLE players ADD COLUMN team INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE stream_events (
+    stream INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    body TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (stream, seq)
+  );
+  INSERT INTO stream_events (stream, seq, type, body, at) SELECT 0, seq, type, body, at FROM events;
+  DROP TABLE events;
+  -- seq is per stream now, so strokes get their own row id (ordering key).
+  CREATE TABLE strokes_v2 (
+    id INTEGER PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    round INTEGER NOT NULL,
+    chain INTEGER NOT NULL,
+    player_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    segments TEXT NOT NULL,
+    point_count INTEGER NOT NULL
+  );
+  INSERT INTO strokes_v2 (id, seq, round, chain, player_id, batch_id, segments, point_count)
+    SELECT seq, seq, round, chain, player_id, batch_id, segments, point_count FROM strokes;
+  DROP TABLE strokes;
+  ALTER TABLE strokes_v2 RENAME TO strokes;
+  CREATE INDEX strokes_by_chain ON strokes (round, chain, id);
+  -- Judgments of other teams' chains: did the message get through?
+  CREATE TABLE votes (
+    voter_id TEXT NOT NULL,
+    chain INTEGER NOT NULL,
+    success INTEGER NOT NULL,
+    voted_at INTEGER NOT NULL,
+    PRIMARY KEY (voter_id, chain)
+  );
+  `,
 ];
 
 export function migrate(sql: SqlStorage): void {

@@ -58,6 +58,7 @@ export async function archiveCompletion(
       }
       entries.push({
         chain: e.chain,
+        team: e.team,
         round: e.round,
         playerId: e.playerId,
         kind: e.kind,
@@ -69,14 +70,26 @@ export async function archiveCompletion(
 
     // Full event-free archive (no token hashes) for later reprocessing.
     const key = archiveKey(msg.completionId);
-    const players = msg.players.map(({ id, name, order }) => ({ id, name, order }));
+    const players = msg.players.map(({ id, name, order, team }) => ({ id, name, order, team }));
     await deps.bucket.put(
       key,
-      JSON.stringify({ version: 1, ...msg, players, entries: payload.entries }),
+      JSON.stringify({
+        version: 2,
+        ...msg,
+        players,
+        entries: payload.entries,
+        votes: payload.votes,
+        scores: payload.scores,
+      }),
       { httpMetadata: { contentType: "application/json" } },
     );
 
-    await deps.games.complete(msg.completionId, entries, key, deps.now());
+    await deps.games.complete(
+      msg.completionId,
+      { entries, votes: payload.votes, scores: payload.scores },
+      key,
+      deps.now(),
+    );
   } catch (err) {
     const error = errorMessage(err);
     await deps.games.markFailed(msg.completionId, error, deps.now()).catch((e) =>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  ChainDetail,
   ClientMessage,
   PlayerCredentials,
   RoomEvent,
@@ -27,6 +28,8 @@ export interface RoomConnection {
   pending: PendingBatch[];
   /** Server clock minus local clock, for countdowns. */
   clockOffset: number;
+  /** Full chains revealed in the voting / finished phases, by chain id. */
+  chains: Record<number, ChainDetail>;
   send(msg: ClientMessage): void;
   sendStrokes(round: number, segments: Segment[]): void;
   clear(round: number): void;
@@ -43,6 +46,7 @@ export function useRoom(creds: PlayerCredentials): RoomConnection {
   const [lastError, setLastError] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingBatch[]>([]);
   const [clockOffset, setClockOffset] = useState(0);
+  const [chains, setChains] = useState<Record<number, ChainDetail>>({});
 
   const wsRef = useRef<WebSocket | null>(null);
   const snapRef = useRef<RoomSnapshot | null>(null);
@@ -67,8 +71,14 @@ export function useRoom(creds: PlayerCredentials): RoomConnection {
 
     const requestSync = (ws: WebSocket) => {
       syncedRef.current = false;
-      const lastSeq = snapRef.current?.seq ?? null;
-      ws.send(JSON.stringify({ type: "hello", lastSeq } satisfies ClientMessage));
+      const snap = snapRef.current;
+      ws.send(
+        JSON.stringify({
+          type: "hello",
+          lastSeq: snap?.seq ?? null,
+          stream: snap?.stream ?? null,
+        } satisfies ClientMessage),
+      );
     };
 
     /** Applies buffered events in order; asks for a resync on a gap. */
@@ -108,6 +118,13 @@ export function useRoom(creds: PlayerCredentials): RoomConnection {
         case "event":
           bufferRef.current.push(msg.event);
           if (syncedRef.current) drain(ws);
+          break;
+        case "chains":
+          setChains((prev) => {
+            const next = { ...prev };
+            for (const c of msg.chains) next[c.chain] = c;
+            return next;
+          });
           break;
         case "error":
           setLastError(msg.message);
@@ -212,6 +229,7 @@ export function useRoom(creds: PlayerCredentials): RoomConnection {
     lastError,
     pending,
     clockOffset,
+    chains,
     send,
     sendStrokes,
     clear,

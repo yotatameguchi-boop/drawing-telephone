@@ -1,4 +1,6 @@
-import type { CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
+import { encode } from "uqr";
+import { TEAMS } from "@dt/protocol";
 
 /** Vivid palette shared by avatars, banners and the pen. */
 export const PALETTE = [
@@ -111,5 +113,45 @@ export function WaitingDots() {
       <i />
       <i />
     </span>
+  );
+}
+
+export const teamColor = (team: number) => TEAMS[team]?.color ?? PALETTE[team % PALETTE.length]!;
+export const teamName = (team: number) => `${TEAMS[team]?.name ?? team + 1}チーム`;
+
+export function TeamBadge({ team, small = false }: { team: number; small?: boolean }) {
+  return (
+    <span
+      className={`team-badge ${small ? "team-badge-sm" : ""}`}
+      style={{ "--team": teamColor(team) } as CSSProperties}
+    >
+      {teamName(team)}
+    </span>
+  );
+}
+
+/** QR code rendered as one SVG path (crisp at any size, no canvas). */
+export function QrCode({ value, label }: { value: string; label: string }) {
+  const { size, path } = useMemo(() => {
+    const { size, data } = encode(value, { ecc: "M", border: 2 });
+    let d = "";
+    data.forEach((row, y) =>
+      row.forEach((on, x) => {
+        if (on) d += `M${x} ${y}h1v1h-1z`;
+      }),
+    );
+    return { size, path: d };
+  }, [value]);
+  return (
+    <svg
+      className="qr"
+      viewBox={`0 0 ${size} ${size}`}
+      role="img"
+      aria-label={label}
+      shapeRendering="crispEdges"
+    >
+      <rect width={size} height={size} fill="#fff" />
+      <path d={path} fill="#1d1035" />
+    </svg>
   );
 }

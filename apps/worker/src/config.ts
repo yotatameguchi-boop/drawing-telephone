@@ -3,6 +3,7 @@ import type { RoomDO } from "./room/room-do";
 export interface AppConfig {
   writeSeconds: number;
   drawSeconds: number;
+  voteSeconds: number;
   roomTtlMs: number;
 }
 
@@ -15,6 +16,7 @@ export function readConfig(env: Env): AppConfig {
   return {
     writeSeconds: intVar(env.WRITE_SECONDS, 45),
     drawSeconds: intVar(env.DRAW_SECONDS, 90),
+    voteSeconds: intVar(env.VOTE_SECONDS, 60),
     roomTtlMs: intVar(env.ROOM_TTL_HOURS, 24) * 3_600_000,
   };
 }

@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { LIMITS, roomCodeSchema } from "@dt/protocol";
+import { teamColor } from "./ui";
 import { api, loadHistory, loadName, saveCredentials, saveName } from "./api";
 import { navigate } from "./router";
 
 export function Home() {
   const [name, setName] = useState(loadName);
   const [code, setCode] = useState("");
+  const [teamCount, setTeamCount] = useState(2);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const history = loadHistory();
@@ -15,7 +17,7 @@ export function Home() {
     setBusy(true);
     setError(null);
     try {
-      const creds = await api.createRoom(name);
+      const creds = await api.createRoom(name, teamCount);
       saveName(name);
       saveCredentials(creds);
       navigate(`/r/${creds.code}`);
@@ -36,7 +38,7 @@ export function Home() {
   return (
     <div className="home">
       <section className="hero">
-        <p className="hero-kicker">2〜8人であそぶ リアルタイムお絵描き</p>
+        <p className="hero-kicker">QRを読むだけで自動チーム分け！ リアルタイムお絵描き</p>
         <h1 className="hero-title">
           <span className="hl-pink">描いて、</span>
           <span className="hl-cyan">伝えて、</span>
@@ -59,6 +61,33 @@ export function Home() {
             required
           />
         </label>
+        <div className="team-picker" role="radiogroup" aria-label="チーム数">
+          <span className="team-picker-label">チーム対抗</span>
+          {Array.from({ length: LIMITS.maxTeams }, (_, i) => i + 1).map((n) => (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={teamCount === n}
+              className={`team-picker-option ${teamCount === n ? "selected" : ""}`}
+              onClick={() => setTeamCount(n)}
+            >
+              {n === 1 ? "なし" : n}
+            </button>
+          ))}
+        </div>
+        <p className="muted small team-picker-hint">
+          {teamCount > 1 ? (
+            <>
+              {Array.from({ length: teamCount }, (_, t) => (
+                <i key={t} className="team-dot" style={{ background: teamColor(t) }} />
+              ))}
+              {teamCount}チームで対戦。あとから変えられます
+            </>
+          ) : (
+            "みんなで1つの伝言ゲーム"
+          )}
+        </p>
         <button type="submit" className="btn btn-pink btn-block" disabled={busy || !name.trim()}>
           部屋をつくる！
         </button>

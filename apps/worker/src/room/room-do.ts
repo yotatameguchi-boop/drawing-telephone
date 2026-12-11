@@ -4,10 +4,15 @@ import {
   SNAPSHOT_BOUNDARY_EVENTS,
   chainFor,
   clientMessageSchema,
+  maxPlayersFor,
+  judgmentScore,
+  rankScores,
   roundCountFor,
   roundKind,
   segmentPointCount,
   type ArchiveStatus,
+  type ChainDetail,
+  type ChainSummary,
   type ClientMessage,
   type ErrorCode,
   type LiveCanvas,
@@ -18,8 +23,9 @@ import {
   type Segment,
   type ServerMessage,
   type Task,
+  type TeamScore,
 } from "@dt/protocol";
-import type { CompletionMessage, CompletionPayload } from "../archive/types";
+import type { CompletionEntry, CompletionMessage, CompletionPayload } from "../archive/types";
 import { readConfig, sessionSecret, type AppConfig } from "../config";
 import { randomId, sha256Hex, signToken, verifyToken } from "../crypto";
 import { errorMessage, log } from "../log";
@@ -28,22 +34,27 @@ import { migrate } from "./schema";
 const TICKET_TTL_MS = 60_000;
 const EVENT_RETENTION = 2_000;
 const ENQUEUE_RETRY_MS = 30_000;
-/** Grace period for network latency after a round deadline. */
+/** Grace period for network latency after a deadline. */
 const DEADLINE_GRACE_MS = 1_500;
+const STREAMS = Array.from({ length: LIMITS.maxTeams }, (_, i) => i);
 
 interface RoomState {
   code: string;
   status: RoomStatus;
   hostId: string;
+  teamCount: number;
   createdAt: number;
   expiresAt: number;
-  seq: number;
+  /** Last seq per stream (one stream per team slot). */
+  seqs: number[];
   round: number | null;
   roundCount: number | null;
   deadline: number | null;
+  phaseStartedAt: number | null;
   completionId: string | null;
   startedAt: number | null;
   finishedAt: number | null;
+  scores: TeamScore[] | null;
   /** When to retry sending the completion message, if a send failed. */
   enqueueRetryAt: number | null;
 }
@@ -53,6 +64,16 @@ interface PlayerRow {
   name: string;
   token_hash: string;
   order_index: number;
+  team: number;
+  [key: string]: SqlStorageValue;
+}
+
+interface EntryRow {
+  round: number;
+  chain: number;
+  player_id: string;
+  text: string | null;
+  timed_out: number;
   [key: string]: SqlStorageValue;
 }
 
@@ -86,6 +107,8 @@ interface Bucket {
   last: number;
 }
 
+const PLAYER_COLUMNS = "id, name, token_hash, order_index, team";
+
 export class RoomDO extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly config: AppConfig;
@@ -110,7 +133,7 @@ export class RoomDO extends DurableObject<Env> {
   // RPC: called by the API Worker
   // -------------------------------------------------------------------------
 
-  async initialize(code: string, hostName: string): Promise<JoinResult> {
+  async initialize(code: string, hostName: string, teamCount = 1): Promise<JoinResult> {
     if (this.deleted || this.state) {
       return { ok: false, code: "conflict", message: "room already initialized" };
     }
@@ -120,46 +143,52 @@ export class RoomDO extends DurableObject<Env> {
       code,
       status: "lobby",
       hostId: playerId,
+      teamCount,
       createdAt: now,
       expiresAt: now + this.config.roomTtlMs,
-      seq: 0,
+      seqs: STREAMS.map(() => 0),
       round: null,
       roundCount: null,
       deadline: null,
+      phaseStartedAt: null,
       completionId: null,
       startedAt: null,
       finishedAt: null,
+      scores: null,
       enqueueRetryAt: null,
     };
     this.ctx.storage.transactionSync(() => {
-      this.insertPlayer(playerId, hostName, tokenHash, 0, now);
+      this.insertPlayer(playerId, hostName, tokenHash, 0, 0, now);
       this.saveState();
     });
     await this.scheduleAlarm();
-    log("info", "room.created", { code, playerId });
+    log("info", "room.created", { code, playerId, teamCount });
     return { ok: true, playerId, token };
   }
 
+  /** Joins the room and lands in the team with the fewest players. */
   async join(name: string): Promise<JoinResult> {
     const state = this.state;
     if (!state || this.deleted) return notFound();
     if (state.status !== "lobby") {
       return { ok: false, code: "game_started", message: "the game has already started" };
     }
-    const count = this.playerCount();
-    if (count >= LIMITS.maxPlayers) {
+    const players = this.players();
+    if (players.length >= maxPlayersFor(state.teamCount)) {
       return { ok: false, code: "room_full", message: "the room is full" };
     }
+    const team = smallestTeam(players, state.teamCount);
+    const order = players.length;
     const now = Date.now();
     const { playerId, token, tokenHash } = await newCredentials();
     this.ctx.storage.transactionSync(() => {
-      this.insertPlayer(playerId, name, tokenHash, count, now);
+      this.insertPlayer(playerId, name, tokenHash, order, team, now);
     });
     this.appendEvent({
       type: "player_joined",
-      player: { id: playerId, name, order: count, connected: false },
+      player: { id: playerId, name, order, team, connected: false },
     });
-    log("info", "room.joined", { code: state.code, playerId, players: count + 1 });
+    log("info", "room.joined", { code: state.code, playerId, team, players: order + 1 });
     return { ok: true, playerId, token };
   }
 
@@ -185,26 +214,24 @@ export class RoomDO extends DurableObject<Env> {
     if (state.completionId !== completionId || state.status !== "finished") {
       throw new Error(`completion ${completionId} not available in this room`);
     }
-    const entries = this.sql
-      .exec<{
-        round: number;
-        chain: number;
-        player_id: string;
-        kind: string;
-        text: string | null;
-        timed_out: number;
-      }>("SELECT round, chain, player_id, kind, text, timed_out FROM entries ORDER BY chain, round")
+    const teamOfChain = this.teamOfChain();
+    const entries: CompletionEntry[] = this.entries().map((e) => ({
+      round: e.round,
+      chain: e.chain,
+      team: teamOfChain.get(e.chain) ?? 0,
+      playerId: e.player_id,
+      kind: roundKind(e.round),
+      text: e.text,
+      timedOut: e.timed_out === 1,
+      segments: roundKind(e.round) === "draw" ? this.segmentsFor(e.round, e.chain) : null,
+    }));
+    const votes = this.sql
+      .exec<{ voter_id: string; chain: number; success: number }>(
+        "SELECT voter_id, chain, success FROM votes ORDER BY voter_id, chain",
+      )
       .toArray()
-      .map((e) => ({
-        round: e.round,
-        chain: e.chain,
-        playerId: e.player_id,
-        kind: roundKind(e.round),
-        text: e.text,
-        timedOut: e.timed_out === 1,
-        segments: roundKind(e.round) === "draw" ? this.segmentsFor(e.round, e.chain) : null,
-      }));
-    return { completionId, entries };
+      .map((v) => ({ voterId: v.voter_id, chain: v.chain, success: v.success === 1 }));
+    return { completionId, entries, votes, scores: state.scores ?? [] };
   }
 
   /** Called by the queue consumer to report the archive outcome. */
@@ -256,12 +283,10 @@ export class RoomDO extends DurableObject<Env> {
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     const { playerId } = ws.deserializeAttachment() as Attachment;
-    const size =
-      typeof raw === "string" ? new TextEncoder().encode(raw).byteLength : raw.byteLength;
     if (typeof raw !== "string") {
       return this.sendError(ws, "bad_request", "binary frames are not supported");
     }
-    if (size > LIMITS.maxMessageBytes) {
+    if (new TextEncoder().encode(raw).byteLength > LIMITS.maxMessageBytes) {
       return this.sendError(ws, "too_large", `message exceeds ${LIMITS.maxMessageBytes} bytes`);
     }
     if (!this.takeToken(ws)) {
@@ -322,28 +347,59 @@ export class RoomDO extends DurableObject<Env> {
   private async handle(ws: WebSocket, playerId: string, msg: ClientMessage): Promise<void> {
     switch (msg.type) {
       case "hello":
-        return this.sync(ws, playerId, msg.lastSeq);
+        return this.sync(ws, playerId, msg.lastSeq, msg.stream);
       case "start":
         return this.startGame(playerId);
+      case "set_teams":
+        return this.setTeams(playerId, msg.teamCount);
       case "stroke":
         return this.addStroke(playerId, msg.round, msg.batchId, msg.segments);
       case "clear":
         return this.clearCanvas(playerId, msg.round, msg.batchId);
       case "submit":
         return this.submit(playerId, msg.round, msg.text);
+      case "vote":
+        return this.vote(playerId, msg.chain, msg.success);
+      case "view_chains":
+        return this.viewChains(ws, msg.chains);
     }
+  }
+
+  /** Host changes the number of teams; everyone is re-dealt in join order. */
+  private setTeams(playerId: string, teamCount: number): void {
+    const state = this.requireState();
+    if (state.hostId !== playerId) throw new ClientError("forbidden", "only the host can do this");
+    if (state.status !== "lobby") throw new ClientError("invalid_state", "already started");
+    const players = this.players();
+    if (players.length > maxPlayersFor(teamCount)) {
+      throw new ClientError("invalid_state", "too many players for that many teams");
+    }
+    if (teamCount === state.teamCount) return;
+    state.teamCount = teamCount;
+    this.ctx.storage.transactionSync(() => {
+      players.forEach((p, i) =>
+        this.sql.exec("UPDATE players SET team = ? WHERE id = ?", i % teamCount, p.id),
+      );
+      this.saveState();
+    });
+    this.appendEvent({ type: "teams_changed", teamCount });
+    this.broadcastSnapshots();
+    log("info", "room.teams_changed", { code: state.code, teamCount });
   }
 
   private async startGame(playerId: string): Promise<void> {
     const state = this.requireState();
     if (state.hostId !== playerId) throw new ClientError("forbidden", "only the host can start");
     if (state.status !== "lobby") throw new ClientError("invalid_state", "already started");
-    const players = this.playerCount();
-    if (players < LIMITS.minPlayers) {
-      throw new ClientError("invalid_state", `at least ${LIMITS.minPlayers} players are needed`);
+    const sizes = this.teamSizes();
+    if (sizes.some((n) => n < LIMITS.minPlayersPerTeam)) {
+      throw new ClientError(
+        "invalid_state",
+        `every team needs at least ${LIMITS.minPlayersPerTeam} players`,
+      );
     }
     state.status = "playing";
-    state.roundCount = roundCountFor(players);
+    state.roundCount = roundCountFor(Math.max(...sizes));
     state.completionId = crypto.randomUUID();
     state.startedAt = Date.now();
     this.saveState();
@@ -352,7 +408,11 @@ export class RoomDO extends DurableObject<Env> {
       completionId: state.completionId,
       roundCount: state.roundCount,
     });
-    log("info", "game.started", { code: state.code, players, completionId: state.completionId });
+    log("info", "game.started", {
+      code: state.code,
+      teams: sizes,
+      completionId: state.completionId,
+    });
     await this.startRound(0);
   }
 
@@ -360,15 +420,17 @@ export class RoomDO extends DurableObject<Env> {
     const state = this.requireState();
     const kind = roundKind(round);
     const seconds = kind === "draw" ? this.config.drawSeconds : this.config.writeSeconds;
+    const now = Date.now();
     state.round = round;
-    state.deadline = Date.now() + seconds * 1000;
+    state.phaseStartedAt = now;
+    state.deadline = now + seconds * 1000;
     this.saveState();
     this.appendEvent({ type: "round_started", round, kind, deadline: state.deadline });
     this.broadcastSnapshots();
     await this.scheduleAlarm();
   }
 
-  /** Which chain this player works on in the current round, after validating the turn. */
+  /** The chain a player works on in a round, after validating the turn. */
   private currentTurn(playerId: string, round: number): { chain: number; kind: string } {
     const state = this.requireState();
     if (state.status !== "playing" || state.round === null) {
@@ -377,11 +439,21 @@ export class RoomDO extends DurableObject<Env> {
     if (round !== state.round) throw new ClientError("wrong_round", "that round is over");
     const player = this.playerById(playerId);
     if (!player) throw new ClientError("forbidden", "not a player of this room");
-    const chain = chainFor(player.order_index, round, this.playerCount());
+    const chain = this.chainOf(player, round, this.players());
     if (this.entryExists(round, chain)) {
       throw new ClientError("already_submitted", "you already submitted this round");
     }
     return { chain, kind: roundKind(round) };
+  }
+
+  /**
+   * Chain id a player works on: chains rotate inside the team only. A chain is
+   * identified by the join order of the teammate who wrote its first prompt.
+   */
+  private chainOf(player: PlayerRow, round: number, players: PlayerRow[]): number {
+    const team = players.filter((p) => p.team === player.team);
+    const position = team.findIndex((p) => p.id === player.id);
+    return team[chainFor(position, round, team.length)]!.order_index;
   }
 
   private addStroke(playerId: string, round: number, batchId: string, segments: Segment[]): void {
@@ -399,26 +471,39 @@ export class RoomDO extends DurableObject<Env> {
     if (used + points > LIMITS.maxPointsPerDrawing) {
       throw new ClientError("drawing_too_large", "the drawing has too many points");
     }
-    this.appendEvent({ type: "stroke", round, chain, playerId, batchId, segments }, (seq) => {
-      this.sql.exec(
-        "INSERT INTO strokes (seq, round, chain, player_id, batch_id, segments, point_count) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        seq,
-        round,
-        chain,
-        playerId,
-        batchId,
-        JSON.stringify(segments),
-        points,
-      );
-    });
+    // Drawings are only streamed to the drawer's own team.
+    this.appendEvent(
+      { type: "stroke", round, chain, playerId, batchId, segments },
+      {
+        streams: [this.playerById(playerId)!.team],
+        write: (seq) => {
+          this.sql.exec(
+            "INSERT INTO strokes (seq, round, chain, player_id, batch_id, segments, point_count) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            seq,
+            round,
+            chain,
+            playerId,
+            batchId,
+            JSON.stringify(segments),
+            points,
+          );
+        },
+      },
+    );
   }
 
   private clearCanvas(playerId: string, round: number, batchId: string): void {
     const { chain, kind } = this.currentTurn(playerId, round);
     if (kind !== "draw") throw new ClientError("not_your_turn", "this is not a drawing round");
-    this.appendEvent({ type: "cleared", round, chain, playerId, batchId }, () => {
-      this.sql.exec("DELETE FROM strokes WHERE round = ? AND chain = ?", round, chain);
-    });
+    this.appendEvent(
+      { type: "cleared", round, chain, playerId, batchId },
+      {
+        streams: [this.playerById(playerId)!.team],
+        write: () => {
+          this.sql.exec("DELETE FROM strokes WHERE round = ? AND chain = ?", round, chain);
+        },
+      },
+    );
   }
 
   private async submit(playerId: string, round: number, text: string | undefined): Promise<void> {
@@ -430,17 +515,22 @@ export class RoomDO extends DurableObject<Env> {
     if (kind !== "draw" && !text) {
       throw new ClientError("bad_request", "text is required in this round");
     }
-    this.appendEvent({ type: "submitted", round, playerId }, () => {
-      this.sql.exec(
-        "INSERT INTO entries (round, chain, player_id, kind, text, timed_out, submitted_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-        round,
-        chain,
-        playerId,
-        kind,
-        kind === "draw" ? null : text!,
-        Date.now(),
-      );
-    });
+    this.appendEvent(
+      { type: "submitted", round, playerId },
+      {
+        write: () => {
+          this.sql.exec(
+            "INSERT INTO entries (round, chain, player_id, kind, text, timed_out, submitted_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+            round,
+            chain,
+            playerId,
+            kind,
+            kind === "draw" ? null : text!,
+            Date.now(),
+          );
+        },
+      },
+    );
     const submitted = this.sql
       .exec<{ n: number }>("SELECT COUNT(*) AS n FROM entries WHERE round = ?", round)
       .one().n;
@@ -456,12 +546,11 @@ export class RoomDO extends DurableObject<Env> {
     const players = this.players();
     this.ctx.storage.transactionSync(() => {
       for (const p of players) {
-        const chain = chainFor(p.order_index, round, players.length);
         // Drawings keep whatever was drawn before the deadline.
         this.sql.exec(
           "INSERT OR IGNORE INTO entries (round, chain, player_id, kind, text, timed_out, submitted_at) VALUES (?, ?, ?, ?, NULL, 1, ?)",
           round,
-          chain,
+          this.chainOf(p, round, players),
           p.id,
           roundKind(round),
           now,
@@ -470,17 +559,141 @@ export class RoomDO extends DurableObject<Env> {
     });
     if (round + 1 < (state.roundCount ?? 0)) {
       await this.startRound(round + 1);
+    } else if (state.teamCount > 1) {
+      await this.startVoting();
     } else {
       await this.finishGame();
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Voting (team battle)
+  // -------------------------------------------------------------------------
+
+  private async startVoting(): Promise<void> {
+    const state = this.requireState();
+    const now = Date.now();
+    state.status = "voting";
+    state.round = null;
+    state.phaseStartedAt = now;
+    state.deadline = now + this.config.voteSeconds * 1000;
+    this.saveState();
+    this.appendEvent({ type: "voting_started", deadline: state.deadline });
+    this.broadcastSnapshots();
+    await this.scheduleAlarm();
+    log("info", "game.voting_started", { code: state.code });
+  }
+
+  /**
+   * Judges one chain of another team: did the first prompt survive to the end?
+   * A judgment can be changed until voting ends.
+   */
+  private async vote(playerId: string, chain: number, success: boolean): Promise<void> {
+    const state = this.requireState();
+    if (state.status !== "voting") throw new ClientError("invalid_state", "voting is not open");
+    if (state.deadline !== null && Date.now() > state.deadline + DEADLINE_GRACE_MS) {
+      throw new ClientError("invalid_state", "voting is closed");
+    }
+    const voter = this.playerById(playerId);
+    if (!voter) throw new ClientError("forbidden", "not a player of this room");
+    const teamOfChain = this.teamOfChain();
+    const team = teamOfChain.get(chain);
+    if (team === undefined) throw new ClientError("bad_request", "no such chain");
+    if (team === voter.team) throw new ClientError("own_team", "you cannot judge your own team");
+
+    const wasDone = this.hasVotedAll(voter, teamOfChain);
+    this.sql.exec(
+      `INSERT INTO votes (voter_id, chain, success, voted_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (voter_id, chain) DO UPDATE SET success = excluded.success,
+         voted_at = excluded.voted_at`,
+      playerId,
+      chain,
+      success ? 1 : 0,
+      Date.now(),
+    );
+    // The voter's own snapshot reflects the judgment immediately.
+    for (const ws of this.ctx.getWebSockets(playerId)) {
+      this.send(ws, { type: "sync", mode: "snapshot", snapshot: this.buildSnapshot(playerId) });
+    }
+    if (wasDone || !this.hasVotedAll(voter, teamOfChain)) return;
+    this.appendEvent({ type: "voted", playerId });
+    if (this.votersDone().length >= this.playerCount()) await this.finishGame();
+  }
+
+  private hasVotedAll(voter: PlayerRow, teamOfChain: Map<number, number>): boolean {
+    const needed = [...teamOfChain.values()].filter((t) => t !== voter.team).length;
+    const done = this.sql
+      .exec<{ n: number }>("SELECT COUNT(*) AS n FROM votes WHERE voter_id = ?", voter.id)
+      .one().n;
+    return done >= needed;
+  }
+
+  /** Players who have judged every chain of the other teams. */
+  private votersDone(): string[] {
+    const players = this.players();
+    const teamOfChain = this.teamOfChain();
+    return players.filter((p) => this.hasVotedAll(p, teamOfChain)).map((p) => p.id);
+  }
+
+  /** Full chains, for the voting and results screens. Never during play. */
+  private viewChains(ws: WebSocket, chains: number[]): void {
+    const state = this.requireState();
+    if (state.status !== "voting" && state.status !== "finished") {
+      throw new ClientError("invalid_state", "chains are revealed after the last round");
+    }
+    const teamOfChain = this.teamOfChain();
+    const owners = new Map(this.players().map((p) => [p.order_index, p.id]));
+    const entries = this.entries();
+    for (const chain of new Set(chains)) {
+      const team = teamOfChain.get(chain);
+      if (team === undefined) continue;
+      const detail: ChainDetail = {
+        chain,
+        team,
+        ownerId: owners.get(chain)!,
+        entries: entries
+          .filter((e) => e.chain === chain)
+          .map((e) => ({
+            round: e.round,
+            playerId: e.player_id,
+            kind: roundKind(e.round),
+            text: e.text,
+            timedOut: e.timed_out === 1,
+            segments: roundKind(e.round) === "draw" ? this.segmentsFor(e.round, chain) : null,
+          })),
+      };
+      this.send(ws, { type: "chains", chains: [detail] });
+    }
+  }
+
+  /** Team score = percentage of "got through" judgments its chains received. */
+  private computeScores(): TeamScore[] {
+    const state = this.requireState();
+    const teamOfChain = this.teamOfChain();
+    const yes = Array.from({ length: state.teamCount }, () => 0);
+    const total = Array.from({ length: state.teamCount }, () => 0);
+    const rows = this.sql.exec<{ chain: number; success: number }>(
+      "SELECT chain, success FROM votes",
+    );
+    for (const v of rows) {
+      const team = teamOfChain.get(v.chain);
+      if (team === undefined) continue;
+      total[team]! += 1;
+      yes[team]! += v.success;
+    }
+    const scores = yes.map((y, team) => judgmentScore(y, total[team]!));
+    const ranks = rankScores(scores);
+    return scores.map((score, team) => ({ team, score, rank: ranks[team]! }));
   }
 
   private async finishGame(): Promise<void> {
     const state = this.requireState();
     const now = Date.now();
     state.status = "finished";
+    state.scores = state.teamCount > 1 ? this.computeScores() : null;
     state.round = null;
     state.deadline = null;
+    state.phaseStartedAt = null;
     state.finishedAt = now;
     state.expiresAt = Math.max(state.expiresAt, now + this.config.roomTtlMs);
     const completionId = state.completionId!;
@@ -494,7 +707,7 @@ export class RoomDO extends DurableObject<Env> {
     });
     this.appendEvent({ type: "game_finished", completionId });
     this.broadcastSnapshots();
-    log("info", "game.finished", { code: state.code, completionId });
+    log("info", "game.finished", { code: state.code, completionId, scores: state.scores });
     await this.enqueueCompletion();
   }
 
@@ -510,10 +723,12 @@ export class RoomDO extends DurableObject<Env> {
       startedAt: state.startedAt,
       finishedAt: state.finishedAt,
       roundCount: state.roundCount ?? 0,
+      teamCount: state.teamCount,
       players: this.players().map((p) => ({
         id: p.id,
         name: p.name,
         order: p.order_index,
+        team: p.team,
         tokenHash: p.token_hash,
       })),
     };
@@ -544,7 +759,7 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   // -------------------------------------------------------------------------
-  // Alarm: round deadlines, enqueue retries and cleanup share one alarm.
+  // Alarm: deadlines, enqueue retries and cleanup share one alarm.
   // -------------------------------------------------------------------------
 
   override async alarm(): Promise<void> {
@@ -555,6 +770,9 @@ export class RoomDO extends DurableObject<Env> {
     if (state.status === "playing" && state.deadline !== null && now >= state.deadline) {
       log("info", "round.timeout", { code: state.code, round: state.round });
       await this.endRound();
+    } else if (state.status === "voting" && state.deadline !== null && now >= state.deadline) {
+      log("info", "voting.timeout", { code: state.code });
+      await this.finishGame();
     }
     if (state.enqueueRetryAt !== null && now >= state.enqueueRetryAt) {
       await this.enqueueCompletion();
@@ -603,7 +821,9 @@ export class RoomDO extends DurableObject<Env> {
     const state = this.state;
     if (!state) return;
     const candidates = [state.expiresAt];
-    if (state.status === "playing" && state.deadline !== null) candidates.push(state.deadline);
+    if ((state.status === "playing" || state.status === "voting") && state.deadline !== null) {
+      candidates.push(state.deadline);
+    }
     if (state.enqueueRetryAt !== null) candidates.push(state.enqueueRetryAt);
     await this.ctx.storage.setAlarm(Math.min(...candidates));
   }
@@ -612,8 +832,17 @@ export class RoomDO extends DurableObject<Env> {
   // Sync: snapshot or delta
   // -------------------------------------------------------------------------
 
-  private sync(ws: WebSocket, playerId: string, lastSeq: number | null): void {
-    const delta = lastSeq === null ? null : this.deltaSince(lastSeq);
+  private sync(
+    ws: WebSocket,
+    playerId: string,
+    lastSeq: number | null,
+    stream: number | null,
+  ): void {
+    const player = this.playerById(playerId);
+    const delta =
+      lastSeq === null || !player || stream !== player.team
+        ? null
+        : this.deltaSince(player.team, lastSeq);
     if (delta) {
       this.send(ws, { type: "sync", mode: "delta", fromSeq: lastSeq!, events: delta });
     } else {
@@ -622,18 +851,25 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   /**
-   * Events after `lastSeq`, or null when the client must load a snapshot:
-   * the gap was pruned, is too large, or crosses a round/game boundary.
+   * Events of `stream` after `lastSeq`, or null when the client must load a
+   * snapshot: the gap was pruned, is too large, or crosses a phase boundary.
    */
-  private deltaSince(lastSeq: number): RoomEvent[] | null {
+  private deltaSince(stream: number, lastSeq: number): RoomEvent[] | null {
     const state = this.requireState();
-    if (lastSeq > state.seq) return null;
-    if (lastSeq === state.seq) return [];
-    const oldest = this.sql.exec<{ s: number | null }>("SELECT MIN(seq) AS s FROM events").one().s;
+    const current = state.seqs[stream]!;
+    if (lastSeq > current) return null;
+    if (lastSeq === current) return [];
+    const oldest = this.sql
+      .exec<{ s: number | null }>(
+        "SELECT MIN(seq) AS s FROM stream_events WHERE stream = ?",
+        stream,
+      )
+      .one().s;
     if (oldest === null || lastSeq + 1 < oldest) return null;
     const rows = this.sql
       .exec<{ body: string }>(
-        "SELECT body FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+        "SELECT body FROM stream_events WHERE stream = ? AND seq > ? ORDER BY seq LIMIT ?",
+        stream,
         lastSeq,
         LIMITS.maxDeltaEvents + 1,
       )
@@ -647,56 +883,69 @@ export class RoomDO extends DurableObject<Env> {
   private buildSnapshot(playerId: string): RoomSnapshot {
     const state = this.requireState();
     const players = this.players();
+    const me = players.find((p) => p.id === playerId);
+    const myTeam = me?.team ?? 0;
     const round = state.status === "playing" ? state.round : null;
-    const submittedIds = new Set(
-      round === null
-        ? []
-        : this.sql
-            .exec<{ player_id: string }>(
-              "SELECT player_id FROM entries WHERE round = ? AND timed_out = 0",
-              round,
-            )
-            .toArray()
-            .map((r) => r.player_id),
-    );
+
+    let doneIds: string[] = [];
+    if (round !== null) {
+      doneIds = this.sql
+        .exec<{ player_id: string }>(
+          "SELECT player_id FROM entries WHERE round = ? AND timed_out = 0",
+          round,
+        )
+        .toArray()
+        .map((r) => r.player_id);
+    } else if (state.status === "voting") {
+      doneIds = this.votersDone();
+    }
+    const done = new Set(doneIds);
     const online = new Set(
       this.ctx
         .getWebSockets()
         .filter((ws) => ws.readyState === WebSocket.OPEN)
         .map((ws) => (ws.deserializeAttachment() as Attachment).playerId),
     );
-    const me = players.find((p) => p.id === playerId);
+
     let task: Task | null = null;
     const canvases: LiveCanvas[] = [];
     if (round !== null && me) {
-      task = this.buildTask(me, round, players.length);
+      task = this.buildTask(me, round, players);
       if (roundKind(round) === "draw") {
-        for (const p of players) {
-          const chain = chainFor(p.order_index, round, players.length);
+        for (const p of players.filter((p) => p.team === myTeam)) {
+          const chain = this.chainOf(p, round, players);
           canvases.push({ chain, playerId: p.id, segments: this.segmentsFor(round, chain) });
         }
       }
     }
+
+    const revealed = state.status === "voting" || state.status === "finished";
+    const myVotes = this.sql
+      .exec<{ chain: number; success: number }>(
+        "SELECT chain, success FROM votes WHERE voter_id = ? ORDER BY chain",
+        playerId,
+      )
+      .toArray()
+      .map((v) => ({ chain: v.chain, success: v.success === 1 }));
     const archive = this.sql
       .exec<{ status: ArchiveStatus }>("SELECT status FROM completion LIMIT 1")
       .toArray()[0];
+
     return {
-      seq: state.seq,
+      seq: state.seqs[myTeam]!,
+      stream: myTeam,
       serverTime: Date.now(),
       room: {
         code: state.code,
         status: state.status,
         hostId: state.hostId,
+        teamCount: state.teamCount,
         round,
         roundCount: state.roundCount,
         roundKind: round === null ? null : roundKind(round),
-        deadline: state.status === "playing" ? state.deadline : null,
+        deadline: state.status === "playing" || state.status === "voting" ? state.deadline : null,
         roundStartedAt:
-          round === null || state.deadline === null
-            ? null
-            : state.deadline -
-              (roundKind(round) === "draw" ? this.config.drawSeconds : this.config.writeSeconds) *
-                1000,
+          state.status === "playing" || state.status === "voting" ? state.phaseStartedAt : null,
         completionId: state.completionId,
         archiveStatus: archive?.status ?? null,
       },
@@ -704,20 +953,51 @@ export class RoomDO extends DurableObject<Env> {
         id: p.id,
         name: p.name,
         order: p.order_index,
+        team: p.team,
         connected: online.has(p.id),
-        submitted: submittedIds.has(p.id),
+        submitted: done.has(p.id),
       })),
-      you: { playerId },
+      teams: Array.from({ length: state.teamCount }, (_, team) => {
+        const score = state.scores?.find((s) => s.team === team);
+        return {
+          team,
+          size: players.filter((p) => p.team === team).length,
+          score: score?.score ?? null,
+          rank: score?.rank ?? null,
+        };
+      }),
+      you: { playerId, team: myTeam },
       task,
       canvases,
+      chains: revealed ? this.chainSummaries(players) : null,
+      myVotes,
     };
   }
 
-  private buildTask(me: PlayerRow, round: number, playerCount: number): Task {
-    const chain = chainFor(me.order_index, round, playerCount);
+  private chainSummaries(players: PlayerRow[]): ChainSummary[] {
+    const entries = this.entries();
+    return players.map((owner) => {
+      const own = entries.filter((e) => e.chain === owner.order_index);
+      const first = own.find((e) => e.round === 0);
+      const last = own[own.length - 1];
+      return {
+        chain: owner.order_index,
+        team: owner.team,
+        ownerId: owner.id,
+        first: first?.text ?? null,
+        last: {
+          kind: roundKind(last?.round ?? 0),
+          text: last?.text ?? null,
+        },
+      };
+    });
+  }
+
+  private buildTask(me: PlayerRow, round: number, players: PlayerRow[]): Task {
+    const chain = this.chainOf(me, round, players);
     const own = this.sql
-      .exec<{ text: string | null; timed_out: number }>(
-        "SELECT text, timed_out FROM entries WHERE round = ? AND chain = ?",
+      .exec<{ text: string | null }>(
+        "SELECT text FROM entries WHERE round = ? AND chain = ?",
         round,
         chain,
       )
@@ -759,36 +1039,63 @@ export class RoomDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   /**
-   * Assigns the next `seq`, stores the event (and any extra writes) in one
-   * transaction, then broadcasts it to every connection in the room.
+   * Assigns the next `seq` in each target stream (default: all), stores the
+   * event and any extra writes in one transaction, then sends it to every
+   * connection whose team listens to that stream.
    */
-  private appendEvent(body: RoomEventBody, write?: (seq: number) => void): RoomEvent {
+  private appendEvent(
+    body: RoomEventBody,
+    options: { streams?: number[]; write?: (seq: number) => void } = {},
+  ): void {
     const state = this.requireState();
-    const event = { ...body, seq: state.seq + 1, at: Date.now() } as RoomEvent;
+    const streams = options.streams ?? STREAMS;
+    const at = Date.now();
+    const byStream = new Map<number, RoomEvent>();
     this.ctx.storage.transactionSync(() => {
-      write?.(event.seq);
-      this.sql.exec(
-        "INSERT INTO events (seq, type, body, at) VALUES (?, ?, ?, ?)",
-        event.seq,
-        event.type,
-        JSON.stringify(event),
-        event.at,
-      );
-      if (event.seq % 100 === 0) {
-        this.sql.exec("DELETE FROM events WHERE seq <= ?", event.seq - EVENT_RETENTION);
+      for (const stream of streams) {
+        const seq = state.seqs[stream]! + 1;
+        state.seqs[stream] = seq;
+        const event = { ...body, seq, at } as RoomEvent;
+        byStream.set(stream, event);
+        this.sql.exec(
+          "INSERT INTO stream_events (stream, seq, type, body, at) VALUES (?, ?, ?, ?, ?)",
+          stream,
+          seq,
+          event.type,
+          JSON.stringify(event),
+          at,
+        );
+        if (seq % 100 === 0) {
+          this.sql.exec(
+            "DELETE FROM stream_events WHERE stream = ? AND seq <= ?",
+            stream,
+            seq - EVENT_RETENTION,
+          );
+        }
       }
-      state.seq = event.seq;
+      // Extra writes are keyed by the first stream's seq (strokes use their team stream).
+      options.write?.(byStream.get(streams[0]!)!.seq);
       this.saveState();
     });
-    const frame = JSON.stringify({ type: "event", event } satisfies ServerMessage);
+
+    const teams = new Map(this.players().map((p) => [p.id, p.team]));
+    const frames = new Map<number, string>();
     for (const ws of this.ctx.getWebSockets()) {
+      const { playerId } = ws.deserializeAttachment() as Attachment;
+      const stream = teams.get(playerId);
+      const event = stream === undefined ? undefined : byStream.get(stream);
+      if (!event) continue;
+      let frame = frames.get(stream!);
+      if (!frame) {
+        frame = JSON.stringify({ type: "event", event } satisfies ServerMessage);
+        frames.set(stream!, frame);
+      }
       try {
         ws.send(frame);
       } catch {
         // closed sockets are cleaned up by webSocketClose
       }
     }
-    return event;
   }
 
   private send(ws: WebSocket, msg: ServerMessage): void {
@@ -847,12 +1154,20 @@ export class RoomDO extends DurableObject<Env> {
   private segmentsFor(round: number, chain: number): Segment[] {
     return this.sql
       .exec<{ segments: string }>(
-        "SELECT segments FROM strokes WHERE round = ? AND chain = ? ORDER BY seq",
+        "SELECT segments FROM strokes WHERE round = ? AND chain = ? ORDER BY id",
         round,
         chain,
       )
       .toArray()
       .flatMap((r) => JSON.parse(r.segments) as Segment[]);
+  }
+
+  private entries(): EntryRow[] {
+    return this.sql
+      .exec<EntryRow>(
+        "SELECT round, chain, player_id, text, timed_out FROM entries ORDER BY chain, round",
+      )
+      .toArray();
   }
 
   private entryExists(round: number, chain: number): boolean {
@@ -862,20 +1177,40 @@ export class RoomDO extends DurableObject<Env> {
     );
   }
 
-  private insertPlayer(id: string, name: string, tokenHash: string, order: number, now: number) {
+  /** chain id -> team (a chain belongs to the team of the player who started it). */
+  private teamOfChain(): Map<number, number> {
+    return new Map(this.players().map((p) => [p.order_index, p.team]));
+  }
+
+  private teamSizes(): number[] {
+    const state = this.requireState();
+    const sizes = Array.from({ length: state.teamCount }, () => 0);
+    for (const p of this.players()) sizes[p.team]! += 1;
+    return sizes;
+  }
+
+  private insertPlayer(
+    id: string,
+    name: string,
+    tokenHash: string,
+    order: number,
+    team: number,
+    now: number,
+  ) {
     this.sql.exec(
-      "INSERT INTO players (id, name, token_hash, order_index, joined_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO players (id, name, token_hash, order_index, team, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
       id,
       name,
       tokenHash,
       order,
+      team,
       now,
     );
   }
 
   private players(): PlayerRow[] {
     return this.sql
-      .exec<PlayerRow>("SELECT id, name, token_hash, order_index FROM players ORDER BY order_index")
+      .exec<PlayerRow>(`SELECT ${PLAYER_COLUMNS} FROM players ORDER BY order_index`)
       .toArray();
   }
 
@@ -885,7 +1220,7 @@ export class RoomDO extends DurableObject<Env> {
 
   private playerById(id: string): PlayerRow | undefined {
     return this.sql
-      .exec<PlayerRow>("SELECT id, name, token_hash, order_index FROM players WHERE id = ?", id)
+      .exec<PlayerRow>(`SELECT ${PLAYER_COLUMNS} FROM players WHERE id = ?`, id)
       .toArray()[0];
   }
 
@@ -893,10 +1228,7 @@ export class RoomDO extends DurableObject<Env> {
     if (!token) return undefined;
     const hash = await sha256Hex(token);
     return this.sql
-      .exec<PlayerRow>(
-        "SELECT id, name, token_hash, order_index FROM players WHERE token_hash = ?",
-        hash,
-      )
+      .exec<PlayerRow>(`SELECT ${PLAYER_COLUMNS} FROM players WHERE token_hash = ?`, hash)
       .toArray()[0];
   }
 
@@ -904,7 +1236,16 @@ export class RoomDO extends DurableObject<Env> {
     const row = this.sql
       .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'state'")
       .toArray()[0];
-    return row ? (JSON.parse(row.value) as RoomState) : null;
+    if (!row) return null;
+    // Upgrade state written before teams existed.
+    const raw = JSON.parse(row.value) as RoomState & { seq?: number };
+    return {
+      ...raw,
+      teamCount: raw.teamCount ?? 1,
+      seqs: raw.seqs ?? STREAMS.map((i) => (i === 0 ? (raw.seq ?? 0) : 0)),
+      phaseStartedAt: raw.phaseStartedAt ?? null,
+      scores: raw.scores ?? null,
+    };
   }
 
   private saveState(): void {
@@ -918,6 +1259,13 @@ export class RoomDO extends DurableObject<Env> {
     if (!this.state || this.deleted) throw new ClientError("invalid_state", "room not found");
     return this.state;
   }
+}
+
+/** Team with the fewest players (lowest index on ties). */
+export function smallestTeam(players: { team: number }[], teamCount: number): number {
+  const sizes = Array.from({ length: teamCount }, () => 0);
+  for (const p of players) if (p.team < teamCount) sizes[p.team]! += 1;
+  return sizes.indexOf(Math.min(...sizes));
 }
 
 async function newCredentials() {
