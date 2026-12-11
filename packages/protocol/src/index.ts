@@ -255,6 +255,8 @@ export interface RoomSnapshot {
     roundCount: number | null;
     roundKind: RoundKind | null;
     deadline: number | null;
+    /** When the current round started (for progress displays). */
+    roundStartedAt: number | null;
     completionId: string | null;
     archiveStatus: ArchiveStatus | null;
   };

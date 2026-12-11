@@ -35,39 +35,59 @@ export function Home() {
 
   return (
     <div className="home">
-      <form className="card" onSubmit={create}>
-        <h2>部屋を作る</h2>
+      <section className="hero">
+        <p className="hero-kicker">2〜8人であそぶ リアルタイムお絵描き</p>
+        <h1 className="hero-title">
+          <span className="hl-pink">描いて、</span>
+          <span className="hl-cyan">伝えて、</span>
+          <span className="hl-yellow">大爆笑。</span>
+        </h1>
+        <p className="hero-lead">
+          お題を絵にして、絵をことばにして、また絵にして…。最後にどんな話になったか、みんなで見返そう！
+        </p>
+      </section>
+
+      <form className="card card-pink tilt-l" onSubmit={create}>
+        <h2>🎨 部屋をつくる</h2>
         <label>
-          名前
+          あなたの名前
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             maxLength={LIMITS.nameMaxLength}
+            placeholder="ニックネーム"
             required
           />
         </label>
-        <button type="submit" disabled={busy || !name.trim()}>
-          作成
+        <button type="submit" className="btn btn-pink btn-block" disabled={busy || !name.trim()}>
+          部屋をつくる！
         </button>
       </form>
-      <form className="card" onSubmit={join}>
-        <h2>部屋に参加する</h2>
+
+      <form className="card card-cyan tilt-r" onSubmit={join}>
+        <h2>🚪 部屋にはいる</h2>
         <label>
           部屋コード
           <input
+            className="code-input"
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
             maxLength={6}
             placeholder="ABC234"
+            autoCapitalize="characters"
             required
           />
         </label>
-        <button type="submit">参加</button>
+        <button type="submit" className="btn btn-cyan btn-block">
+          はいる！
+        </button>
       </form>
-      {error && <p className="error">{error}</p>}
+
+      {error && <p className="toast-error">{error}</p>}
+
       {history.length > 0 && (
-        <section className="card">
-          <h2>これまでの結果</h2>
+        <section className="card history">
+          <h2>📚 これまでの結果</h2>
           <ul>
             {history.map((h) => (
               <li key={h.completionId}>
@@ -78,7 +98,8 @@ export function Home() {
                     navigate(`/games/${h.completionId}`);
                   }}
                 >
-                  {new Date(h.finishedAt).toLocaleString()}（部屋 {h.code}）
+                  <span className="history-code">{h.code}</span>
+                  {new Date(h.finishedAt).toLocaleString()}
                 </a>
               </li>
             ))}

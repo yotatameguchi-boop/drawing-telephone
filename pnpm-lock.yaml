@@ -35,6 +35,15 @@ importers:
       '@dt/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@fontsource/dela-gothic-one':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/m-plus-rounded-1c':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/mochiy-pop-one':
+        specifier: ^5.3.1
+        version: 5.3.1
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -467,6 +476,15 @@ packages:
   '@eslint/plugin-kit@0.7.3':
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+
+  '@fontsource/dela-gothic-one@5.3.1':
+    resolution: {integrity: sha512-jJ64Gbz6Ta946h746y+zgSHZob1IShyQXSMaggWLtWVtFO2A7sffWSgDrPOID/+fhjO/erLjcxNM+4OW1sfeMQ==}
+
+  '@fontsource/m-plus-rounded-1c@5.3.1':
+    resolution: {integrity: sha512-G6Ta2plpcS/OD2h2djA3kpxeuyhd36b8WEdNpb1poyhKF7PMTFC2jTuWGb250Ds6QeIZm7hB0ztlVITgZ5E/Pw==}
+
+  '@fontsource/mochiy-pop-one@5.3.1':
+    resolution: {integrity: sha512-Rk+4eb+NXAsP4RGpL+3nfAedQvLfZWB/XfGcp8T5ZCGFwN26EiVybfGBLGeLG3t5ZEINyZq+dB+5IB10oF7fEQ==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2092,6 +2110,12 @@ snapshots:
     dependencies:
       '@eslint/core': 1.2.1
       levn: 0.4.1
+
+  '@fontsource/dela-gothic-one@5.3.1': {}
+
+  '@fontsource/m-plus-rounded-1c@5.3.1': {}
+
+  '@fontsource/mochiy-pop-one@5.3.1': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

@@ -14,6 +14,9 @@
   },
   "dependencies": {
     "@dt/protocol": "workspace:*",
+    "@fontsource/dela-gothic-one": "^5.3.1",
+    "@fontsource/m-plus-rounded-1c": "^5.3.1",
+    "@fontsource/mochiy-pop-one": "^5.3.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

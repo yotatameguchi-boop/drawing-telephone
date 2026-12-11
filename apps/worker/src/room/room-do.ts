@@ -691,6 +691,12 @@ export class RoomDO extends DurableObject<Env> {
         roundCount: state.roundCount,
         roundKind: round === null ? null : roundKind(round),
         deadline: state.status === "playing" ? state.deadline : null,
+        roundStartedAt:
+          round === null || state.deadline === null
+            ? null
+            : state.deadline -
+              (roundKind(round) === "draw" ? this.config.drawSeconds : this.config.writeSeconds) *
+                1000,
         completionId: state.completionId,
         archiveStatus: archive?.status ?? null,
       },

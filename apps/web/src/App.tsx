@@ -2,6 +2,7 @@ import { Home } from "./Home";
 import { ResultsPage } from "./results/ResultsPage";
 import { RoomPage } from "./room/RoomPage";
 import { navigate, usePath } from "./router";
+import { Logo } from "./ui";
 
 export function App() {
   const path = usePath();
@@ -17,7 +18,7 @@ export function App() {
             navigate("/");
           }}
         >
-          お絵描き伝言ゲーム
+          <Logo />
         </a>
       </header>
       <main>

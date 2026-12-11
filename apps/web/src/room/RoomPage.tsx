@@ -13,6 +13,7 @@ import {
 import { DrawingCanvas } from "../canvas/DrawingCanvas";
 import { DrawingView } from "../canvas/DrawingView";
 import { navigate } from "../router";
+import { Avatar, Confetti, TimerRing, WaitingDots } from "../ui";
 import { useRoom, type RoomConnection } from "./useRoom";
 
 export function RoomPage({ code }: { code: string }) {
@@ -49,22 +50,26 @@ function JoinForm({ code, onJoined }: { code: string; onJoined(c: PlayerCredenti
     }
   };
   return (
-    <form className="card" onSubmit={submit}>
-      <h2>部屋 {code} に参加</h2>
+    <form className="card card-cyan narrow pop-in" onSubmit={submit}>
+      <p className="eyebrow">招待されました！</p>
+      <h2>
+        部屋 <span className="code-inline">{code}</span> に参加
+      </h2>
       <label>
-        名前
+        あなたの名前
         <input
           value={name}
           maxLength={LIMITS.nameMaxLength}
           onChange={(e) => setName(e.target.value)}
+          placeholder="ニックネーム"
           required
           autoFocus
         />
       </label>
-      <button type="submit" disabled={busy || !name.trim()}>
+      <button type="submit" className="btn btn-cyan btn-block" disabled={busy || !name.trim()}>
         参加する
       </button>
-      {error && <p className="error">{error}</p>}
+      {error && <p className="toast-error">{error}</p>}
     </form>
   );
 }
@@ -83,9 +88,10 @@ function Room({ creds }: { creds: PlayerCredentials }) {
 
   if (fatal) {
     return (
-      <div className="card">
-        <p className="error">{fatal}</p>
+      <div className="card narrow">
+        <p className="toast-error">{fatal}</p>
         <button
+          className="btn btn-yellow"
           onClick={() => {
             forgetCredentials(creds.code);
             navigate("/");
@@ -96,17 +102,24 @@ function Room({ creds }: { creds: PlayerCredentials }) {
       </div>
     );
   }
-  if (!snapshot) return <p className="muted">接続中…</p>;
+  if (!snapshot) {
+    return (
+      <p className="loading">
+        接続中
+        <WaitingDots />
+      </p>
+    );
+  }
 
   return (
     <div className="room">
       <header className="room-header">
-        <span>
-          部屋コード <strong className="code">{snapshot.room.code}</strong>
+        <span className="room-code-small">
+          ROOM <strong>{snapshot.room.code}</strong>
         </span>
         <ConnectionBadge status={status} />
       </header>
-      {conn.lastError && <p className="error small">{conn.lastError}</p>}
+      {conn.lastError && <p className="toast-error small">{conn.lastError}</p>}
       <PlayerList snapshot={snapshot} />
       {snapshot.room.status === "lobby" && <Lobby conn={conn} snapshot={snapshot} />}
       {snapshot.room.status === "playing" && <Round conn={conn} snapshot={snapshot} />}
@@ -122,7 +135,12 @@ function ConnectionBadge({ status }: { status: RoomConnection["status"] }) {
     reconnecting: "再接続中…",
     closed: "切断",
   }[status];
-  return <span className={`badge badge-${status}`}>{label}</span>;
+  return (
+    <span className={`badge badge-${status}`}>
+      <i />
+      {label}
+    </span>
+  );
 }
 
 function PlayerList({ snapshot }: { snapshot: RoomSnapshot }) {
@@ -130,11 +148,23 @@ function PlayerList({ snapshot }: { snapshot: RoomSnapshot }) {
   return (
     <ul className="players">
       {snapshot.players.map((p) => (
-        <li key={p.id} className={p.connected ? "" : "offline"}>
-          {p.name}
-          {p.id === snapshot.room.hostId && " 👑"}
-          {p.id === snapshot.you.playerId && "（あなた）"}
-          {playing && (p.submitted ? " ✅" : " ✏️")}
+        <li
+          key={p.id}
+          className={`player ${p.connected ? "" : "offline"} ${p.id === snapshot.you.playerId ? "me" : ""}`}
+        >
+          <span className="player-avatar">
+            <Avatar name={p.name} order={p.order} dim={!p.connected} />
+            {p.id === snapshot.room.hostId && (
+              <span className="crown" title="ホスト">
+                👑
+              </span>
+            )}
+            {playing && p.submitted && <span className="done-mark">✓</span>}
+          </span>
+          <span className="player-name">
+            {p.name}
+            {p.id === snapshot.you.playerId && <small>あなた</small>}
+          </span>
         </li>
       ))}
     </ul>
@@ -145,19 +175,53 @@ function Lobby({ conn, snapshot }: { conn: RoomConnection; snapshot: RoomSnapsho
   const isHost = snapshot.you.playerId === snapshot.room.hostId;
   const enough = snapshot.players.length >= LIMITS.minPlayers;
   const link = `${location.origin}/r/${snapshot.room.code}`;
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // clipboard unavailable: the link is still visible
+    }
+  };
   return (
-    <div className="card">
-      <p>
-        友だちに部屋コードかリンクを送ってください：
-        <br />
-        <input readOnly value={link} onFocus={(e) => e.currentTarget.select()} />
+    <div className="card lobby pop-in">
+      <p className="eyebrow">友だちにこのコードを伝えてね</p>
+      <div className="big-code" aria-label={`部屋コード ${snapshot.room.code}`}>
+        {[...snapshot.room.code].map((ch, i) => (
+          <span key={i} style={{ animationDelay: `${i * 0.07}s` }}>
+            {ch}
+          </span>
+        ))}
+      </div>
+      <div className="share">
+        <input
+          readOnly
+          value={link}
+          onFocus={(e) => e.currentTarget.select()}
+          aria-label="招待リンク"
+        />
+        <button type="button" className="btn btn-yellow" onClick={copy}>
+          {copied ? "コピーした！" : "リンクをコピー"}
+        </button>
+      </div>
+      <p className="lobby-count">
+        いま <strong>{snapshot.players.length}</strong> 人 / 最大 {LIMITS.maxPlayers} 人
       </p>
       {isHost ? (
-        <button onClick={() => conn.send({ type: "start" })} disabled={!enough}>
-          {enough ? "ゲーム開始" : `あと${LIMITS.minPlayers - snapshot.players.length}人必要です`}
+        <button
+          className="btn btn-pink btn-xl"
+          onClick={() => conn.send({ type: "start" })}
+          disabled={!enough}
+        >
+          {enough ? "ゲームスタート！" : `あと${LIMITS.minPlayers - snapshot.players.length}人必要`}
         </button>
       ) : (
-        <p className="muted">ホストの開始を待っています…</p>
+        <p className="waiting">
+          ホストがスタートするのを待っています
+          <WaitingDots />
+        </p>
       )}
     </div>
   );
@@ -173,32 +237,52 @@ function useCountdown(deadline: number | null, offset: number): number | null {
   return Math.max(0, Math.ceil((deadline - (now + offset)) / 1000));
 }
 
+const ROUND_COPY = {
+  write: { title: "お題を書こう", sub: "みんなが描きたくなるお題をどうぞ", icon: "✍️" },
+  draw: { title: "絵にしよう", sub: "ことばは使わず、絵だけで伝えて！", icon: "🎨" },
+  guess: { title: "これは何？", sub: "前の人の絵を、ことばにしよう", icon: "🔍" },
+} as const;
+
 function Round({ conn, snapshot }: { conn: RoomConnection; snapshot: RoomSnapshot }) {
   const task = snapshot.task;
-  const round = snapshot.room.round!;
-  const remaining = useCountdown(snapshot.room.deadline, conn.clockOffset);
-  const title = {
-    write: "お題を書こう",
-    draw: "お題を絵にしよう",
-    guess: "この絵は何？",
-  }[snapshot.room.roundKind!];
+  const { round, roundCount, roundKind, deadline, roundStartedAt } = snapshot.room;
+  const remaining = useCountdown(deadline, conn.clockOffset);
+  const total =
+    deadline !== null && roundStartedAt !== null ? (deadline - roundStartedAt) / 1000 : 0;
+  const copy = ROUND_COPY[roundKind!];
+  const submittedCount = snapshot.players.filter((p) => p.submitted).length;
 
   return (
-    <div className="card">
-      <div className="round-header">
-        <h2>
-          ラウンド {round + 1}/{snapshot.room.roundCount}：{title}
-        </h2>
-        {remaining !== null && <span className="timer">{remaining}秒</span>}
+    <div className={`card round round-${roundKind}`} key={round}>
+      <div className="round-banner">
+        <span className="round-sticker">
+          ROUND {round! + 1}/{roundCount}
+        </span>
+        <div className="round-title">
+          <span className="round-icon" aria-hidden>
+            {copy.icon}
+          </span>
+          <div>
+            <h2>{copy.title}</h2>
+            <p>{copy.sub}</p>
+          </div>
+        </div>
+        {remaining !== null && <TimerRing remaining={remaining} total={total} />}
       </div>
+
       {task?.prompt?.kind === "text" && (
-        <p className="prompt">お題：「{task.prompt.text ?? "（時間切れで空白）"}」</p>
+        <div className="prompt-bubble">
+          <span className="prompt-label">お題</span>
+          <p>{task.prompt.text ?? "（前の人は時間切れ…自由に描こう！）"}</p>
+        </div>
       )}
       {task?.prompt?.kind === "drawing" && (
-        <div className="prompt-drawing">
+        <div className="prompt-frame">
+          <span className="prompt-label">前の人の絵</span>
           <DrawingView segments={task.prompt.segments} label="前の人の絵" />
         </div>
       )}
+
       {task && task.kind === "draw" ? (
         <DrawTurn conn={conn} snapshot={snapshot} />
       ) : (
@@ -206,14 +290,23 @@ function Round({ conn, snapshot }: { conn: RoomConnection; snapshot: RoomSnapsho
           <TextTurn
             key={round}
             conn={conn}
-            round={round}
+            round={round!}
             submitted={task.submitted}
             text={task.text}
           />
         )
       )}
-      {task?.submitted && <p className="muted">提出しました。ほかの人を待っています…</p>}
-      {snapshot.room.roundKind === "draw" && <LiveCanvases snapshot={snapshot} />}
+
+      {task?.submitted && (
+        <div className="submitted pop-in">
+          <span className="submitted-check">✓</span>
+          <p>
+            提出しました！ みんなを待っています（{submittedCount}/{snapshot.players.length}）
+            <WaitingDots />
+          </p>
+        </div>
+      )}
+      {roundKind === "draw" && <LiveCanvases snapshot={snapshot} />}
     </div>
   );
 }
@@ -230,16 +323,17 @@ function TextTurn(props: {
     if (text.trim()) props.conn.send({ type: "submit", round: props.round, text: text.trim() });
   };
   return (
-    <form onSubmit={submit} className="row">
+    <form onSubmit={submit} className="answer">
       <input
         value={text}
         onChange={(e) => setText(e.target.value)}
         maxLength={LIMITS.textMaxLength}
         disabled={props.submitted}
         placeholder={props.round === 0 ? "例：月でお餅をつくうさぎ" : "答えを入力"}
+        aria-label={props.round === 0 ? "お題" : "答え"}
         autoFocus
       />
-      <button type="submit" disabled={props.submitted || !text.trim()}>
+      <button type="submit" className="btn btn-pink" disabled={props.submitted || !text.trim()}>
         提出
       </button>
     </form>
@@ -255,37 +349,39 @@ function DrawTurn({ conn, snapshot }: { conn: RoomConnection; snapshot: RoomSnap
   );
   const round = task.round;
   return (
-    <>
-      <DrawingCanvas
-        segments={segments}
-        disabled={task.submitted || conn.status !== "open"}
-        onBatch={(segs) => conn.sendStrokes(round, segs)}
-        onClear={() => conn.clear(round)}
-      />
-      <button
-        onClick={() => conn.send({ type: "submit", round })}
-        disabled={task.submitted || conn.status !== "open"}
-      >
-        描けた！
-      </button>
-    </>
+    <DrawingCanvas
+      segments={segments}
+      disabled={task.submitted || conn.status !== "open"}
+      onBatch={(segs) => conn.sendStrokes(round, segs)}
+      onClear={() => conn.clear(round)}
+      onDone={() => conn.send({ type: "submit", round })}
+    />
   );
 }
 
 function LiveCanvases({ snapshot }: { snapshot: RoomSnapshot }) {
   const others = snapshot.canvases.filter((c) => c.playerId !== snapshot.you.playerId);
   if (others.length === 0) return null;
-  const names = new Map(snapshot.players.map((p) => [p.id, p.name]));
+  const players = new Map(snapshot.players.map((p) => [p.id, p]));
   return (
-    <section>
-      <h3>みんなのキャンバス（ライブ）</h3>
+    <section className="live">
+      <h3>
+        <span className="live-dot" /> みんなのキャンバス
+      </h3>
       <div className="live-grid">
-        {others.map((c) => (
-          <figure key={c.chain}>
-            <DrawingView segments={c.segments} label={`${names.get(c.playerId)}の絵`} />
-            <figcaption>{names.get(c.playerId)}</figcaption>
-          </figure>
-        ))}
+        {others.map((c) => {
+          const p = players.get(c.playerId);
+          return (
+            <figure key={c.chain} className={p?.submitted ? "is-done" : ""}>
+              <DrawingView segments={c.segments} label={`${p?.name}の絵`} />
+              <figcaption>
+                {p && <Avatar name={p.name} order={p.order} size={22} />}
+                {p?.name}
+                {p?.submitted && " ✓"}
+              </figcaption>
+            </figure>
+          );
+        })}
       </div>
     </section>
   );
@@ -294,14 +390,24 @@ function LiveCanvases({ snapshot }: { snapshot: RoomSnapshot }) {
 function Finished({ snapshot }: { snapshot: RoomSnapshot }) {
   const { completionId, archiveStatus } = snapshot.room;
   return (
-    <div className="card">
-      <h2>ゲーム終了！</h2>
+    <div className="card finished pop-in">
+      <Confetti />
+      <p className="eyebrow">GAME OVER</p>
+      <h2 className="finished-title">おつかれさま！</h2>
       {archiveStatus === "complete" ? (
-        <button onClick={() => navigate(`/games/${completionId}`)}>結果を見る</button>
+        <button className="btn btn-pink btn-xl" onClick={() => navigate(`/games/${completionId}`)}>
+          結果を見る 🎉
+        </button>
       ) : archiveStatus === "failed" ? (
-        <p className="muted">結果の保存に失敗しました。自動で再試行しています…</p>
+        <p className="waiting">
+          結果の保存に失敗しました。自動で再試行しています
+          <WaitingDots />
+        </p>
       ) : (
-        <p className="muted">結果を保存しています…</p>
+        <p className="waiting">
+          結果をまとめています
+          <WaitingDots />
+        </p>
       )}
     </div>
   );

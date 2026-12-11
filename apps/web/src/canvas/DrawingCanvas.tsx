@@ -3,8 +3,22 @@ import { LIMITS, type Segment } from "@dt/protocol";
 import { CANVAS_H, CANVAS_W, drawAll, drawSegment, prepare } from "./render";
 
 const FLUSH_MS = 80;
-const COLORS = ["#222222", "#e03131", "#f08c00", "#2f9e44", "#1971c2", "#9c36b5", "#ffffff"];
-const WIDTHS = [3, 8, 20];
+const COLORS = [
+  { value: "#1d1035", name: "すみ" },
+  { value: "#ff3d7f", name: "ピンク" },
+  { value: "#ff8a1f", name: "オレンジ" },
+  { value: "#ffd23f", name: "きいろ" },
+  { value: "#3ddc84", name: "みどり" },
+  { value: "#1ec8ff", name: "みずいろ" },
+  { value: "#7a3cff", name: "むらさき" },
+  { value: "#8b5a2b", name: "ちゃいろ" },
+];
+const ERASER = "#ffffff";
+const WIDTHS = [
+  { value: 3, name: "ほそい" },
+  { value: 8, name: "ふつう" },
+  { value: 20, name: "ふとい" },
+];
 
 interface ActiveStroke {
   strokeId: string;
@@ -22,15 +36,16 @@ interface Props {
   disabled: boolean;
   onBatch(segments: Segment[]): void;
   onClear(): void;
+  onDone(): void;
 }
 
 let strokeCounter = 0;
 
-export function DrawingCanvas({ segments, disabled, onBatch, onClear }: Props) {
+export function DrawingCanvas({ segments, disabled, onBatch, onClear, onDone }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const active = useRef<ActiveStroke | null>(null);
-  const [color, setColor] = useState(COLORS[0]!);
-  const [width, setWidth] = useState(WIDTHS[1]!);
+  const [color, setColor] = useState(COLORS[0]!.value);
+  const [width, setWidth] = useState(WIDTHS[1]!.value);
   const onBatchRef = useRef(onBatch);
   useEffect(() => {
     onBatchRef.current = onBatch;
@@ -135,33 +150,60 @@ export function DrawingCanvas({ segments, disabled, onBatch, onClear }: Props) {
         onPointerCancel={endStroke}
         onLostPointerCapture={endStroke}
       />
-      <div className="toolbar" aria-label="ペン">
-        {COLORS.map((c) => (
+      <div className="toolbar">
+        <div className="tool-group" role="group" aria-label="色">
+          {COLORS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              className={`swatch ${c.value === color ? "selected" : ""}`}
+              style={{ background: c.value }}
+              aria-label={c.name}
+              aria-pressed={c.value === color}
+              onClick={() => setColor(c.value)}
+              disabled={disabled}
+            />
+          ))}
           <button
-            key={c}
             type="button"
-            className={`swatch ${c === color ? "selected" : ""}`}
-            style={{ background: c }}
-            aria-label={c === "#ffffff" ? "消しゴム" : `色 ${c}`}
-            onClick={() => setColor(c)}
+            className={`swatch eraser ${color === ERASER ? "selected" : ""}`}
+            aria-label="消しゴム"
+            aria-pressed={color === ERASER}
+            onClick={() => setColor(ERASER)}
             disabled={disabled}
-          />
-        ))}
-        {WIDTHS.map((w) => (
-          <button
-            key={w}
-            type="button"
-            className={`width ${w === width ? "selected" : ""}`}
-            onClick={() => setWidth(w)}
-            disabled={disabled}
-            aria-label={`太さ ${w}`}
           >
-            <span style={{ width: w, height: w }} />
+            🧽
           </button>
-        ))}
-        <button type="button" onClick={onClear} disabled={disabled}>
-          全部消す
-        </button>
+        </div>
+        <div className="tool-group" role="group" aria-label="太さ">
+          {WIDTHS.map((w) => (
+            <button
+              key={w.value}
+              type="button"
+              className={`width ${w.value === width ? "selected" : ""}`}
+              onClick={() => setWidth(w.value)}
+              disabled={disabled}
+              aria-label={w.name}
+              aria-pressed={w.value === width}
+            >
+              <span
+                style={{
+                  width: Math.max(6, w.value),
+                  height: Math.max(6, w.value),
+                  background: color === ERASER ? "#1d1035" : color,
+                }}
+              />
+            </button>
+          ))}
+        </div>
+        <div className="tool-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClear} disabled={disabled}>
+            ぜんぶ消す
+          </button>
+          <button type="button" className="btn btn-pink" onClick={onDone} disabled={disabled}>
+            描けた！
+          </button>
+        </div>
       </div>
     </div>
   );

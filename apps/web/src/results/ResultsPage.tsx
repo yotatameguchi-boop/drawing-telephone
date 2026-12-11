@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { GameResult } from "@dt/protocol";
 import { ApiRequestError, api, loadHistory } from "../api";
 import { navigate } from "../router";
+import { Avatar, WaitingDots } from "../ui";
 
 export function ResultsPage({ completionId }: { completionId: string }) {
   const token = loadHistory().find((h) => h.completionId === completionId)?.token;
@@ -38,40 +39,79 @@ export function ResultsPage({ completionId }: { completionId: string }) {
 
   if (error) {
     return (
-      <div className="card">
-        <p className="error">{error}</p>
-        <button onClick={() => navigate("/")}>トップへ</button>
+      <div className="card narrow">
+        <p className="toast-error">{error}</p>
+        <button className="btn btn-yellow" onClick={() => navigate("/")}>
+          トップへ
+        </button>
       </div>
     );
   }
-  if (!result) return <p className="muted">読み込み中…</p>;
-  if (result.status !== "complete") {
-    return <p className="muted">結果を保存しています…（{result.status}）</p>;
+  if (!result) {
+    return (
+      <p className="loading">
+        読み込み中
+        <WaitingDots />
+      </p>
+    );
   }
+  if (result.status !== "complete") {
+    return (
+      <p className="loading">
+        結果をまとめています
+        <WaitingDots />
+      </p>
+    );
+  }
+  const order = new Map(result.players.map((p, i) => [p.id, i]));
   return (
     <div className="results">
-      <h2>結果（部屋 {result.roomCode}）</h2>
-      <p className="muted">{new Date(result.finishedAt).toLocaleString()}</p>
-      {result.chains.map((chain) => (
-        <section key={chain.chain} className="chain">
-          <h3>{chain.ownerName} さんのお題から</h3>
-          <ol>
-            {chain.entries.map((e) => (
-              <li key={e.round}>
-                <span className="who">{e.playerName}</span>
+      <header className="results-header">
+        <p className="eyebrow">ROOM {result.roomCode}</p>
+        <h1>どう伝わった？</h1>
+        <p className="muted">{new Date(result.finishedAt).toLocaleString()}</p>
+      </header>
+      {result.chains.map((chain, ci) => (
+        <section key={chain.chain} className={`chain chain-${ci % 4}`}>
+          <h2>
+            <Avatar name={chain.ownerName} order={order.get(chain.ownerId) ?? 0} size={36} />
+            {chain.ownerName} さんのお題から
+          </h2>
+          <ol className="story">
+            {chain.entries.map((e, i) => (
+              <li key={e.round} className={`story-step ${i % 2 ? "tilt-r" : "tilt-l"}`}>
+                <div className="who">
+                  <Avatar name={e.playerName} order={order.get(e.playerId) ?? 0} size={28} />
+                  {e.playerName}
+                  <span className="who-kind">
+                    {e.kind === "write" ? "のお題" : e.kind === "draw" ? "の絵" : "の答え"}
+                  </span>
+                </div>
                 {e.kind === "draw" ? (
                   e.imageUrl ? (
-                    <img src={e.imageUrl} alt={`${e.playerName}の絵`} className="result-image" />
+                    <img
+                      src={e.imageUrl}
+                      alt={`${e.playerName}の絵`}
+                      className="result-image"
+                      loading="lazy"
+                    />
                   ) : null
                 ) : (
-                  <span className="said">{e.text ?? "（時間切れ）"}</span>
+                  <p className={`said ${e.text ? "" : "said-empty"}`}>
+                    {e.text ?? "（時間切れ…）"}
+                  </p>
                 )}
-                {e.timedOut && e.kind === "draw" && <span className="muted">（時間切れ）</span>}
+                {e.timedOut && e.kind === "draw" && <span className="muted small">時間切れ</span>}
               </li>
             ))}
           </ol>
         </section>
       ))}
+      <div className="results-footer">
+        <button className="btn btn-cyan btn-xl" onClick={() => navigate("/")}>
+          もう一回あそぶ
+        </button>
+      </div>
     </div>
   );
 }
