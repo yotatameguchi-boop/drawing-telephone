@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Cloudflare へのデプロイを1コマンドで行う（初回のリソース作成も含む）。
+# Workers 無料プランで動く構成（Workers・Durable Objects・D1 のみ）なので、カード登録は不要です。
 #
 #   bash scripts/deploy.sh            # staging
 #   bash scripts/deploy.sh production # production
@@ -23,9 +24,6 @@ CONFIG="$WORKER_DIR/wrangler.jsonc"
 SECRETS_FILE="$WORKER_DIR/.secrets.$ENV_NAME.json"
 
 DB_NAME="drawing-telephone-$ENV_NAME"
-BUCKET="drawing-telephone-archive-$ENV_NAME"
-QUEUE="drawing-telephone-completions-$ENV_NAME"
-DLQ="$QUEUE-dlq"
 if [ "$ENV_NAME" = staging ]; then
   PLACEHOLDER_ID="00000000-0000-0000-0000-000000000001"
 else
@@ -89,21 +87,6 @@ node -e '
     process.exit(1);
   }
 ' "$CONFIG" "$PLACEHOLDER_ID" "$DB_ID"
-
-# --- R2 / Queues ------------------------------------------------------------
-step "R2: $BUCKET"
-if ! "${WRANGLER[@]}" r2 bucket info "$BUCKET" >/dev/null 2>&1; then
-  "${WRANGLER[@]}" r2 bucket create "$BUCKET" ||
-    fail "R2 バケットを作れませんでした。ダッシュボードの R2 を一度開いて有効化してから、もう一度実行してください"
-fi
-
-for q in "$QUEUE" "$DLQ"; do
-  step "Queue: $q"
-  if ! "${WRANGLER[@]}" queues info "$q" >/dev/null 2>&1; then
-    "${WRANGLER[@]}" queues create "$q" ||
-      fail "Queue を作れませんでした。Queues は Workers Paid プランが必要な場合があります"
-  fi
-done
 
 # --- secret -----------------------------------------------------------------
 step "SESSION_SECRET"

@@ -9,9 +9,10 @@ import {
   type GameResult,
   type GameResultChain,
   type PlayerCredentials,
+  type Segment,
   type TicketResponse,
 } from "@dt/protocol";
-import { drawingKey } from "./archive/consumer";
+import { renderSvg } from "./archive/svg";
 import { readConfig, roomNamespace, sessionSecret } from "./config";
 import { hmacSign, hmacVerify, randomString, sha256Hex } from "./crypto";
 import { GamesRepository } from "./db/games-repo";
@@ -194,7 +195,7 @@ app.get("/games/:id", async (c) => {
         };
       }
       let imageUrl: string | null = null;
-      if (e.image_key) {
+      if (e.has_drawing) {
         const sig = await hmacSign(secret, imagePayload(id, e.chain_index, e.round_index, exp));
         imageUrl = `/api/games/${id}/drawings/${e.chain_index}-${e.round_index}.svg?exp=${exp}&sig=${sig}`;
       }
@@ -236,15 +237,14 @@ app.get("/games/:id/drawings/:file", async (c) => {
   const round = Number(match[2]);
   const ok = await hmacVerify(sessionSecret(c.env), imagePayload(id, chain, round, exp), sig);
   if (!ok) throw new HttpError(403, "forbidden", "invalid or expired link");
-  const object = await c.env.ARCHIVE.get(drawingKey(id, chain, round));
-  if (!object) throw new HttpError(404, "not_found", "drawing not found");
-  return new Response(object.body, {
+  const drawing = await new GamesRepository(c.env.DB).drawing(id, chain, round);
+  if (drawing === null) throw new HttpError(404, "not_found", "drawing not found");
+  return new Response(renderSvg(JSON.parse(drawing) as Segment[]), {
     headers: {
       "Content-Type": "image/svg+xml",
       "Cache-Control": "private, max-age=300",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
       "X-Content-Type-Options": "nosniff",
-      ETag: object.httpEtag,
     },
   });
 });

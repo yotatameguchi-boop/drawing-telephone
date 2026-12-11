@@ -1,28 +1,15 @@
-import { z } from "zod";
-import { LIMITS, type RoundKind, type Segment, type TeamScore } from "@dt/protocol";
+import type { RoundKind, Segment, TeamScore } from "@dt/protocol";
 
-/** Queue message sent by a RoomDO when a game ends. Small: no drawings. */
-export const completionMessageSchema = z.object({
-  completionId: z.string().uuid(),
-  doId: z.string().regex(/^[0-9a-f]{64}$/),
-  roomCode: z.string(),
-  startedAt: z.number().int(),
-  finishedAt: z.number().int(),
-  roundCount: z.number().int().min(1),
-  teamCount: z.number().int().min(1).max(LIMITS.maxTeams).default(1),
-  players: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        order: z.number().int(),
-        team: z.number().int().min(0).default(0),
-        tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
-      }),
-    )
-    .min(1),
-});
-export type CompletionMessage = z.infer<typeof completionMessageSchema>;
+/** Summary of a finished game, built by the RoomDO when it archives the game. */
+export interface CompletionMessage {
+  completionId: string;
+  roomCode: string;
+  startedAt: number;
+  finishedAt: number;
+  roundCount: number;
+  teamCount: number;
+  players: { id: string; name: string; order: number; team: number; tokenHash: string }[];
+}
 
 export interface CompletionEntry {
   round: number;
@@ -38,7 +25,7 @@ export interface CompletionEntry {
   segments: Segment[] | null;
 }
 
-/** Full game data, fetched from the RoomDO by the consumer over RPC. */
+/** Full game data, read from the RoomDO's storage. */
 export interface CompletionPayload {
   completionId: string;
   entries: CompletionEntry[];

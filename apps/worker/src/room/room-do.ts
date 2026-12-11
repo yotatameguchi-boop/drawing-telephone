@@ -26,14 +26,15 @@ import {
   type TeamScore,
 } from "@dt/protocol";
 import type { CompletionEntry, CompletionMessage, CompletionPayload } from "../archive/types";
+import { archiveCompletion, retryDelaySeconds } from "../archive/archiver";
 import { readConfig, sessionSecret, type AppConfig } from "../config";
+import { GamesRepository } from "../db/games-repo";
 import { randomId, sha256Hex, signToken, verifyToken } from "../crypto";
 import { errorMessage, log } from "../log";
 import { migrate } from "./schema";
 
 const TICKET_TTL_MS = 60_000;
 const EVENT_RETENTION = 2_000;
-const ENQUEUE_RETRY_MS = 30_000;
 /** Grace period for network latency after a deadline. */
 const DEADLINE_GRACE_MS = 1_500;
 const STREAMS = Array.from({ length: LIMITS.maxTeams }, (_, i) => i);
@@ -55,8 +56,8 @@ interface RoomState {
   startedAt: number | null;
   finishedAt: number | null;
   scores: TeamScore[] | null;
-  /** When to retry sending the completion message, if a send failed. */
-  enqueueRetryAt: number | null;
+  /** When to retry archiving the finished game, if an attempt failed. */
+  archiveRetryAt: number | null;
 }
 
 interface PlayerRow {
@@ -155,7 +156,7 @@ export class RoomDO extends DurableObject<Env> {
       startedAt: null,
       finishedAt: null,
       scores: null,
-      enqueueRetryAt: null,
+      archiveRetryAt: null,
     };
     this.ctx.storage.transactionSync(() => {
       this.insertPlayer(playerId, hostName, tokenHash, 0, 0, now);
@@ -209,7 +210,7 @@ export class RoomDO extends DurableObject<Env> {
     return { ok: true, ticket, expiresAt };
   }
 
-  async getCompletionPayload(completionId: string): Promise<CompletionPayload> {
+  private completionPayload(completionId: string): CompletionPayload {
     const state = this.requireState();
     if (state.completionId !== completionId || state.status !== "finished") {
       throw new Error(`completion ${completionId} not available in this room`);
@@ -234,8 +235,8 @@ export class RoomDO extends DurableObject<Env> {
     return { completionId, entries, votes, scores: state.scores ?? [] };
   }
 
-  /** Called by the queue consumer to report the archive outcome. */
-  async markArchive(completionId: string, status: ArchiveStatus, error?: string): Promise<void> {
+  /** Records the archive outcome and tells every connected player. */
+  private markArchive(completionId: string, status: ArchiveStatus, error?: string): void {
     const state = this.state;
     if (!state || this.deleted || state.completionId !== completionId) return;
     this.sql.exec(
@@ -708,17 +709,20 @@ export class RoomDO extends DurableObject<Env> {
     this.appendEvent({ type: "game_finished", completionId });
     this.broadcastSnapshots();
     log("info", "game.finished", { code: state.code, completionId, scores: state.scores });
-    await this.enqueueCompletion();
+    await this.archiveGame();
   }
 
-  /** Sends the completion message; on failure the alarm retries later. */
-  private async enqueueCompletion(): Promise<void> {
+  /**
+   * Writes the finished game to D1 (idempotent per completionId). On failure
+   * the alarm retries with backoff; the room is not deleted until it succeeds.
+   */
+  private async archiveGame(): Promise<void> {
     const state = this.requireState();
     const completionId = state.completionId;
     if (!completionId || state.startedAt === null || state.finishedAt === null) return;
+    state.archiveRetryAt = null;
     const message: CompletionMessage = {
       completionId,
-      doId: this.ctx.id.toString(),
       roomCode: state.code,
       startedAt: state.startedAt,
       finishedAt: state.finishedAt,
@@ -738,28 +742,36 @@ export class RoomDO extends DurableObject<Env> {
       completionId,
     );
     try {
-      await this.env.COMPLETION_QUEUE.send(message, { contentType: "json" });
-      this.sql.exec(
-        "UPDATE completion SET enqueued = 1, last_error = NULL WHERE completion_id = ?",
-        completionId,
-      );
-      state.enqueueRetryAt = null;
-      log("info", "completion.enqueued", { code: state.code, completionId });
+      const outcome = await archiveCompletion(message, {
+        games: new GamesRepository(this.env.DB),
+        loadPayload: async () => this.completionPayload(completionId),
+        notify: async (_msg, status, error) => this.markArchive(completionId, status, error),
+        now: () => Date.now(),
+      });
+      log("info", `archive.${outcome}`, { code: state.code, completionId });
     } catch (err) {
-      this.sql.exec(
-        "UPDATE completion SET last_error = ? WHERE completion_id = ?",
-        errorMessage(err),
+      const attempts = this.sql
+        .exec<{ n: number }>(
+          "SELECT enqueue_attempts AS n FROM completion WHERE completion_id = ?",
+          completionId,
+        )
+        .one().n;
+      const delay = retryDelaySeconds(attempts);
+      state.archiveRetryAt = Date.now() + delay * 1000;
+      log("error", "archive.failed", {
+        code: state.code,
         completionId,
-      );
-      state.enqueueRetryAt = Date.now() + ENQUEUE_RETRY_MS;
-      log("error", "completion.enqueue_failed", { completionId, error: errorMessage(err) });
+        attempts,
+        retryInSeconds: delay,
+        error: errorMessage(err),
+      });
     }
     this.saveState();
     await this.scheduleAlarm();
   }
 
   // -------------------------------------------------------------------------
-  // Alarm: deadlines, enqueue retries and cleanup share one alarm.
+  // Alarm: deadlines, archive retries and cleanup share one alarm.
   // -------------------------------------------------------------------------
 
   override async alarm(): Promise<void> {
@@ -774,8 +786,8 @@ export class RoomDO extends DurableObject<Env> {
       log("info", "voting.timeout", { code: state.code });
       await this.finishGame();
     }
-    if (state.enqueueRetryAt !== null && now >= state.enqueueRetryAt) {
-      await this.enqueueCompletion();
+    if (state.archiveRetryAt !== null && now >= state.archiveRetryAt) {
+      await this.archiveGame();
     }
     if (now >= state.expiresAt) {
       if (this.archivePending()) {
@@ -824,7 +836,7 @@ export class RoomDO extends DurableObject<Env> {
     if ((state.status === "playing" || state.status === "voting") && state.deadline !== null) {
       candidates.push(state.deadline);
     }
-    if (state.enqueueRetryAt !== null) candidates.push(state.enqueueRetryAt);
+    if (state.archiveRetryAt !== null) candidates.push(state.archiveRetryAt);
     await this.ctx.storage.setAlarm(Math.min(...candidates));
   }
 
@@ -1237,10 +1249,15 @@ export class RoomDO extends DurableObject<Env> {
       .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'state'")
       .toArray()[0];
     if (!row) return null;
-    // Upgrade state written before teams existed.
-    const raw = JSON.parse(row.value) as RoomState & { seq?: number };
+    // Upgrade state written by older versions.
+    const raw = JSON.parse(row.value) as RoomState & {
+      seq?: number;
+      enqueueRetryAt?: number | null;
+    };
+    const { enqueueRetryAt, ...rest } = raw;
     return {
-      ...raw,
+      ...rest,
+      archiveRetryAt: raw.archiveRetryAt ?? enqueueRetryAt ?? null,
       teamCount: raw.teamCount ?? 1,
       seqs: raw.seqs ?? STREAMS.map((i) => (i === 0 ? (raw.seq ?? 0) : 0)),
       phaseStartedAt: raw.phaseStartedAt ?? null,

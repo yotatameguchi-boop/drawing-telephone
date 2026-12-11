@@ -1,16 +1,13 @@
-import { createExecutionContext, createMessageBatch, env, getQueueResult } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import {
-  archiveCompletion,
-  drawingKey,
-  handleQueue,
-  retryDelaySeconds,
-  type ArchiveDeps,
-} from "../src/archive/consumer";
+import type { GameResult } from "@dt/protocol";
+import { archiveCompletion, retryDelaySeconds, type ArchiveDeps } from "../src/archive/archiver";
 import type { CompletionMessage, CompletionPayload } from "../src/archive/types";
+import { roomNamespace } from "../src/config";
 import { sha256Hex } from "../src/crypto";
 import { GamesRepository } from "../src/db/games-repo";
-import type { GameResult } from "@dt/protocol";
+import { RoomsRepository } from "../src/db/rooms-repo";
+import type { RoomDO } from "../src/room/room-do";
 import {
   api,
   createRoom,
@@ -39,7 +36,6 @@ async function fixture(): Promise<{ msg: CompletionMessage; payload: CompletionP
   );
   const msg: CompletionMessage = {
     completionId,
-    doId: "a".repeat(64),
     roomCode: "ABCDEF",
     startedAt: 1_000,
     finishedAt: 2_000,
@@ -96,7 +92,6 @@ function fakeDeps(payload: CompletionPayload, overrides: Partial<ArchiveDeps> = 
   const notified: Notified[] = [];
   const deps: ArchiveDeps = {
     games: new GamesRepository(env.DB),
-    bucket: env.ARCHIVE,
     loadPayload: async () => payload,
     notify: async (_msg, status, error) => {
       notified.push({ status, ...(error ? { error } : {}) });
@@ -113,12 +108,13 @@ async function counts(completionId: string) {
       .bind(completionId)
       .first<{ n: number }>()
       .then((r) => r!.n);
-  const objects = await env.ARCHIVE.list({ prefix: `games/${completionId}/` });
   return {
     games: await q("SELECT COUNT(*) AS n FROM games WHERE completion_id = ?"),
     players: await q("SELECT COUNT(*) AS n FROM game_players WHERE completion_id = ?"),
     entries: await q("SELECT COUNT(*) AS n FROM game_entries WHERE completion_id = ?"),
-    objects: objects.objects.length,
+    drawings: await q(
+      "SELECT COUNT(*) AS n FROM game_entries WHERE completion_id = ? AND drawing IS NOT NULL",
+    ),
   };
 }
 
@@ -126,49 +122,41 @@ async function counts(completionId: string) {
 // Tests
 // ---------------------------------------------------------------------------
 
-describe("archive consumer", () => {
-  it("does not duplicate data when the same message is redelivered", async () => {
+describe("archive", () => {
+  it("does not duplicate data when archiving runs again", async () => {
     const { msg, payload } = await fixture();
     const { deps } = fakeDeps(payload);
 
-    for (let delivery = 0; delivery < 3; delivery++) {
-      const batch = createMessageBatch("drawing-telephone-completions-dev", [
-        { id: `m-${delivery}`, timestamp: new Date(), attempts: 1, body: msg },
-      ]);
-      const ctx = createExecutionContext();
-      await handleQueue(batch, env, deps);
-      const result = await getQueueResult(batch, ctx);
-      expect(result.explicitAcks).toEqual([`m-${delivery}`]);
-      expect(result.retryMessages).toEqual([]);
-    }
+    expect(await archiveCompletion(msg, deps)).toBe("archived");
+    expect(await archiveCompletion(msg, deps)).toBe("duplicate");
+    expect(await archiveCompletion(msg, deps)).toBe("duplicate");
 
     expect(await counts(msg.completionId)).toEqual({
       games: 1,
       players: 2,
       entries: 6,
-      objects: 3, // 2 drawings + archive.json
+      drawings: 2,
     });
     const game = await new GamesRepository(env.DB).get(msg.completionId);
     expect(game?.status).toBe("complete");
-    expect(game?.attempts).toBe(1); // later deliveries short-circuit
+    expect(game?.attempts).toBe(1); // later runs short-circuit
   });
 
-  it("recovers after an R2 write failure", async () => {
+  it("recovers after the game data cannot be read", async () => {
     const { msg, payload } = await fixture();
     let failures = 1;
-    const flaky: ArchiveDeps["bucket"] = {
-      put: async (...args: Parameters<R2Bucket["put"]>) => {
-        if (failures-- > 0) throw new Error("R2 unavailable");
-        return env.ARCHIVE.put(...args);
+    const { deps, notified } = fakeDeps(payload, {
+      loadPayload: async () => {
+        if (failures-- > 0) throw new Error("storage unavailable");
+        return payload;
       },
-    };
-    const { deps, notified } = fakeDeps(payload, { bucket: flaky });
+    });
     const games = new GamesRepository(env.DB);
 
-    await expect(archiveCompletion(msg, deps)).rejects.toThrow("R2 unavailable");
+    await expect(archiveCompletion(msg, deps)).rejects.toThrow("storage unavailable");
     const failed = await games.get(msg.completionId);
     expect(failed?.status).toBe("failed");
-    expect(failed?.last_error).toBe("R2 unavailable");
+    expect(failed?.last_error).toBe("storage unavailable");
     expect(notified.at(-1)?.status).toBe("failed");
 
     expect(await archiveCompletion(msg, deps)).toBe("archived");
@@ -177,7 +165,7 @@ describe("archive consumer", () => {
     expect(done?.attempts).toBe(2);
     expect(done?.last_error).toBeNull();
     expect(notified.at(-1)?.status).toBe("complete");
-    expect(await counts(msg.completionId)).toMatchObject({ games: 1, entries: 6, objects: 3 });
+    expect(await counts(msg.completionId)).toMatchObject({ games: 1, entries: 6, drawings: 2 });
   });
 
   it("recovers after a D1 write failure without partial rows", async () => {
@@ -205,35 +193,51 @@ describe("archive consumer", () => {
     expect((await counts(msg.completionId)).entries).toBe(6);
   });
 
-  it("asks the queue to retry failures with backoff and drops invalid messages", async () => {
-    const { msg, payload } = await fixture();
-    const { deps } = fakeDeps(payload, {
-      loadPayload: async () => {
-        throw new Error("room unreachable");
-      },
-    });
-    const batch = createMessageBatch<unknown>("drawing-telephone-completions-dev", [
-      { id: "ok", timestamp: new Date(), attempts: 3, body: msg },
-      { id: "bad", timestamp: new Date(), attempts: 1, body: { completionId: "nope" } },
-    ]);
-    const ctx = createExecutionContext();
-    await handleQueue(batch, env, deps);
-    const result = await getQueueResult(batch, ctx);
-    expect(result.retryMessages.map((m) => m.msgId)).toEqual(["ok"]);
-    expect(result.explicitAcks).toEqual(["bad"]);
-    expect((await new GamesRepository(env.DB).get(msg.completionId))?.status).toBe("failed");
-    // Exponential backoff, capped at 5 minutes.
+  it("backs off exponentially, capped at 5 minutes", () => {
     expect([1, 2, 3, 4, 10].map(retryDelaySeconds)).toEqual([5, 10, 20, 40, 300]);
+  });
+
+  it("retries from the room's alarm until D1 accepts the game", async () => {
+    const room = await setupRoom(["Alice", "Bob"]);
+    // Break D1 for the duration of the game.
+    await env.DB.exec("ALTER TABLE game_entries RENAME TO game_entries_off");
+    let snaps = await startGame(room.clients);
+    while (snaps[0]!.room.status === "playing") snaps = await playRound(room.clients, snaps);
+    const completionId = snaps[0]!.room.completionId!;
+    const client = room.clients[0]!;
+    await waitFor(async () =>
+      client.messages.some(
+        (m) => m.type === "event" && m.event.type === "archive" && m.event.status === "failed",
+      ),
+    );
+    expect((await new GamesRepository(env.DB).get(completionId))?.status).toBe("failed");
+
+    // D1 is back: the next alarm archives the game.
+    await env.DB.exec("ALTER TABLE game_entries_off RENAME TO game_entries");
+    const doId = await new RoomsRepository(env.DB).find(room.code, Date.now());
+    const ns = roomNamespace(env);
+    const stub = ns.get(ns.idFromString(doId!));
+    await runInDurableObject(stub, (instance: RoomDO) => {
+      (instance as unknown as { state: { archiveRetryAt: number } }).state.archiveRetryAt =
+        Date.now() - 1;
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await waitFor(async () =>
+      client.messages.some(
+        (m) => m.type === "event" && m.event.type === "archive" && m.event.status === "complete",
+      ),
+    );
+    expect(await counts(completionId)).toMatchObject({ games: 1, entries: 6, drawings: 2 });
   });
 });
 
-describe("full game: queue -> D1/R2 -> results", () => {
+describe("full game: room -> D1 -> results", () => {
   async function playFullGame() {
     const room = await setupRoom(["Alice", "Bob"]);
     let snaps = await startGame(room.clients);
     while (snaps[0]!.room.status === "playing") snaps = await playRound(room.clients, snaps);
     const completionId = snaps[0]!.room.completionId!;
-    // The real queue consumer runs in the test runtime and reports back to the room.
+    // The room archives to D1 itself and reports the outcome to every player.
     for (const c of room.clients) {
       await waitFor(async () =>
         c.messages.some(
@@ -250,11 +254,8 @@ describe("full game: queue -> D1/R2 -> results", () => {
       games: 1,
       players: 2,
       entries: 6,
-      objects: 3,
+      drawings: 2,
     });
-    const svg = await env.ARCHIVE.get(drawingKey(completionId, 0, 1));
-    expect(svg?.httpMetadata?.contentType).toBe("image/svg+xml");
-    expect(await svg!.text()).toContain("<path");
 
     // A reconnecting player sees the finished game and archive status.
     clients[0]!.send({ type: "hello", lastSeq: null, stream: null });
@@ -273,6 +274,7 @@ describe("full game: queue -> D1/R2 -> results", () => {
     const image = await api(imageUrl);
     expect(image.status).toBe(200);
     expect(image.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await image.text()).toContain("<path");
 
     const tampered = await api(imageUrl.replace(/sig=[^&]+/, "sig=AAAA"));
     expect(tampered.status).toBe(403);

@@ -22,7 +22,7 @@ export interface EntryRow {
   player_id: string;
   kind: RoundKind;
   text: string | null;
-  image_key: string | null;
+  has_drawing: number;
   timed_out: number;
   team_index: number;
 }
@@ -59,7 +59,8 @@ export interface SavedEntry {
   playerId: string;
   kind: RoundKind;
   text: string | null;
-  imageKey: string | null;
+  /** Stroke data (JSON) of a drawing, rendered to SVG on request. */
+  drawing: string | null;
   timedOut: boolean;
 }
 
@@ -118,7 +119,6 @@ export class GamesRepository {
   async complete(
     completionId: string,
     result: { entries: SavedEntry[]; votes: SavedVote[]; scores: TeamScore[] },
-    archiveKey: string,
     now: number,
   ): Promise<void> {
     const { entries, votes, scores } = result;
@@ -127,7 +127,7 @@ export class GamesRepository {
         this.db
           .prepare(
             `INSERT INTO game_entries (completion_id, chain_index, round_index, team_index, player_id,
-               kind, text, image_key, timed_out)
+               kind, text, drawing, timed_out)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
           )
           .bind(
@@ -138,7 +138,7 @@ export class GamesRepository {
             e.playerId,
             e.kind,
             e.text,
-            e.imageKey,
+            e.drawing,
             e.timedOut ? 1 : 0,
           ),
       ),
@@ -160,10 +160,10 @@ export class GamesRepository {
       ),
       this.db
         .prepare(
-          `UPDATE games SET status = 'complete', last_error = NULL, archive_key = ?, archived_at = ?,
-             updated_at = ? WHERE completion_id = ?`,
+          `UPDATE games SET status = 'complete', last_error = NULL, archived_at = ?, updated_at = ?
+           WHERE completion_id = ?`,
         )
-        .bind(archiveKey, now, now, completionId),
+        .bind(now, now, completionId),
     ]);
   }
 
@@ -198,7 +198,8 @@ export class GamesRepository {
   async entries(completionId: string): Promise<EntryRow[]> {
     const { results } = await this.db
       .prepare(
-        `SELECT chain_index, round_index, team_index, player_id, kind, text, image_key, timed_out
+        `SELECT chain_index, round_index, team_index, player_id, kind, text,
+           drawing IS NOT NULL AS has_drawing, timed_out
          FROM game_entries WHERE completion_id = ? ORDER BY chain_index, round_index`,
       )
       .bind(completionId)
@@ -226,5 +227,17 @@ export class GamesRepository {
       .bind(completionId)
       .all<VoteCountRow>();
     return results;
+  }
+
+  /** Stroke data of one drawing, or null. */
+  async drawing(completionId: string, chain: number, round: number): Promise<string | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT drawing FROM game_entries
+         WHERE completion_id = ? AND chain_index = ? AND round_index = ?`,
+      )
+      .bind(completionId, chain, round)
+      .first<{ drawing: string | null }>();
+    return row?.drawing ?? null;
   }
 }

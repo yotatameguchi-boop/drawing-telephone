@@ -2,16 +2,16 @@
 
 お題 → 絵 → 答え → 絵… と回していく伝言ゲームです。1つのQRコードを読むだけで参加でき、サーバーが自動でチームに振り分けて**チーム対抗戦**ができます（1チーム2〜8人、最大4チーム）。描いている絵は同じ部屋の全員にリアルタイムで配信されます。ゲームが終わると結果と画像を保存し、あとから結果画面で見返せます。
 
-Cloudflare Workers の上で動きます。1部屋につき1つの Durable Object（SQLite）が進行を管理し、終わったゲームは Queue 経由で D1（検索用の情報）と R2（画像・アーカイブ）に保存します。
+Cloudflare Workers の上で動きます。1部屋につき1つの Durable Object（SQLite）が進行を管理し、終わったゲームは D1 に保存します。**Workers の無料プランだけで動き、クレジットカードの登録は不要です**（R2・Queues は使いません）。
 
 ## 構成
 
 ```
 apps/web            React SPA（Vite + Cloudflare Vite Plugin）
-apps/worker         API Worker（Hono）、RoomDO、Queue consumer、D1 repository
+apps/worker         API Worker（Hono）、RoomDO、D1 repository
   src/api.ts          HTTP API
   src/room/           RoomDO（1部屋 = 1 DO、SQLite に全状態を保存）
-  src/archive/        Queue consumer、SVG 描画、R2 保存
+  src/archive/        D1 への保存処理、SVG 描画
   src/db/             D1 repository
   migrations/         D1 SQL migrations
   test/               Workers Vitest
@@ -24,7 +24,7 @@ packages/protocol   WebSocket イベントの型と、HTTP/WS 共有の Zod ス�
 | モノレポ | pnpm workspaces（lockfile でバージョン固定）                          |
 | フロント | React 19 + Vite 8 + `@cloudflare/vite-plugin` 1.72                    |
 | API      | Hono 5、入力検証は Zod 4                                              |
-| 実行環境 | Cloudflare Workers、SQLite backed Durable Objects、D1、R2、Queues     |
+| 実行環境 | Cloudflare Workers、SQLite backed Durable Objects、D1                 |
 | テスト   | Vitest 5 + `@cloudflare/vitest-plugin`（テストを workerd の中で実行） |
 | 描画     | Canvas 2D API + Pointer Events                                        |
 | 設定     | Wrangler JSONC（`apps/worker/wrangler.jsonc`）                        |
@@ -60,7 +60,7 @@ openssl rand -base64 32
 pnpm db:migrate:local
 ```
 
-開発サーバーを起動します。Worker・DO・D1・R2・Queue はすべて workerd の中でローカルに動きます。
+開発サーバーを起動します。Worker・DO・D1 はすべて workerd の中でローカルに動きます。
 
 ```bash
 pnpm dev
@@ -128,18 +128,17 @@ pnpm cf-typegen
 ### ゲーム終了後の保存
 
 ```
-RoomDO ──(completionId, 参加者)──▶ Queue ──▶ consumer
-                                              ├─ D1: games を pending にし、参加者を登録
-                                              ├─ RoomDO から全データを RPC で取得
-                                              ├─ R2: 描画を SVG で保存、archive.json を保存
-                                              ├─ D1: entries を登録し complete に（1つの batch）
-                                              └─ RoomDO に結果を通知 → 部屋の全員に配信
+RoomDO（ゲーム終了）
+  ├─ D1: games を pending にし、参加者を登録
+  ├─ D1: entries（絵は検証済みのストロークを JSON で）・判定・得点を登録し complete に（1つの batch）
+  └─ 結果を部屋の全員に配信
+  失敗したら alarm で再試行（5秒・10秒・20秒…最大300秒）
 ```
 
-- `completionId`（ゲーム開始時に採番する UUID）で冪等にしています。R2 のキーは決め打ちで、D1 への書き込みは upsert です。完了済みのメッセージが再配送されても何もしません。
-- 保存状態は D1 の `games.status` に `pending` / `complete` / `failed` で記録します。失敗すると `failed` と `last_error` を書き、Queue に指数バックオフ（5秒〜最大300秒）で再試行させます。10回失敗すると DLQ に移ります。
-- Queue への送信に失敗した場合は、DO が alarm で30秒ごとに送り直します。保存が終わるまで DO のデータは消しません。
-- 画像（SVG）は、サーバーが検証済みのストロークから生成します。結果画面へは15分有効の署名付き URL で配信します。
+- `completionId`（ゲーム開始時に採番する UUID）で冪等にしています。D1 への書き込みは upsert で、最後の batch は原子的です。完了済みなら何もしません。
+- 保存状態は D1 の `games.status` に `pending` / `complete` / `failed` で記録します。失敗すると `failed` と `last_error` を書き、DO の alarm が指数バックオフで再試行します。保存が終わるまで DO のデータは消しません。
+- 画像（SVG）は、D1 に保存したストロークから表示のたびに生成します。結果画面へは15分有効の署名付き URL で配信します。
+- 最初の設計では Queue と R2 を使っていましたが、カード登録なしで動かすために外しました。規模が大きくなったら、`archive/archiver.ts` の呼び出し元を Queue consumer に戻すだけで元の構成にできます。
 
 ### 結果の閲覧権限
 
@@ -149,13 +148,10 @@ RoomDO ──(completionId, 参加者)──▶ Queue ──▶ consumer
 
 `apps/worker/wrangler.jsonc` で環境ごとにリソースを分けています。Durable Object の namespace は Worker 名ごとに別になるため、環境間で共有されません。
 
-|        | development（ローカル）             | staging                                 | production                                 |
-| ------ | ----------------------------------- | --------------------------------------- | ------------------------------------------ |
-| Worker | `drawing-telephone`                 | `drawing-telephone-staging`             | `drawing-telephone-production`             |
-| D1     | `drawing-telephone-dev`             | `drawing-telephone-staging`             | `drawing-telephone-production`             |
-| R2     | `drawing-telephone-archive-dev`     | `drawing-telephone-archive-staging`     | `drawing-telephone-archive-production`     |
-| Queue  | `drawing-telephone-completions-dev` | `drawing-telephone-completions-staging` | `drawing-telephone-completions-production` |
-| DLQ    | `…-dev-dlq`                         | `…-staging-dlq`                         | `…-production-dlq`                         |
+|        | development（ローカル） | staging                     | production                     |
+| ------ | ----------------------- | --------------------------- | ------------------------------ |
+| Worker | `drawing-telephone`     | `drawing-telephone-staging` | `drawing-telephone-production` |
+| D1     | `drawing-telephone-dev` | `drawing-telephone-staging` | `drawing-telephone-production` |
 
 環境変数（`vars`）：
 
@@ -183,7 +179,7 @@ secret はソースコードにも `wrangler.jsonc` にも書きません。ロ�
 
 ### かんたんデプロイ（おすすめ）
 
-次の1コマンドで、ログイン → D1・R2・Queue の作成 → `wrangler.jsonc` の `database_id` の書き換え → `SESSION_SECRET` の生成 → migration の適用 → ビルド → デプロイ までを行います。何度実行しても安全です。
+次の1コマンドで、ログイン → D1 の作成 → `wrangler.jsonc` の `database_id` の書き換え → `SESSION_SECRET` の生成 → migration の適用 → ビルド → デプロイ までを行います。何度実行しても安全です。
 
 ```bash
 bash scripts/deploy.sh            # staging
@@ -207,18 +203,6 @@ pnpm exec wrangler d1 create drawing-telephone-staging
 ```
 
 表示された `database_id` を、`wrangler.jsonc` の `env.staging.d1_databases[0].database_id` に書きます（今は仮の値が入っています）。D1 の ID は秘密情報ではないので、コミットして構いません。
-
-```bash
-pnpm exec wrangler r2 bucket create drawing-telephone-archive-staging
-```
-
-```bash
-pnpm exec wrangler queues create drawing-telephone-completions-staging
-```
-
-```bash
-pnpm exec wrangler queues create drawing-telephone-completions-staging-dlq
-```
 
 ### 2. secret を設定する
 
@@ -253,11 +237,8 @@ pnpm deploy:staging
 | `room.created` / `room.joined`                     | info      | 部屋の作成と参加                                  |
 | `ws.connected` / `ws.closed` / `ws.error`          | info/warn | 接続の状態（`closeCode` 付き）                    |
 | `game.started` / `round.timeout` / `game.finished` | info      | 進行                                              |
-| `completion.enqueued`                              | info      | Queue への送信に成功                              |
-| `completion.enqueue_failed`                        | error     | Queue への送信に失敗（DO が30秒後に再送）         |
-| `archive.archived` / `archive.duplicate`           | info      | 保存に成功、または再配送を無視                    |
+| `archive.archived` / `archive.duplicate`           | info      | 保存に成功、または保存済みのため何もしない        |
 | `archive.failed`                                   | error     | 保存に失敗（`attempts` と `retryInSeconds` 付き） |
-| `archive.invalid_message`                          | error     | スキーマに合わないメッセージを破棄                |
 | `room.cleanup_deferred`                            | warn      | 保存が終わっていないため、部屋の削除を1時間延期   |
 | `room.deleted`                                     | info      | 期限切れの部屋を削除                              |
 | `ws.handler_failed` / `http.unhandled`             | error     | 想定外の例外                                      |
@@ -267,8 +248,6 @@ pnpm deploy:staging
 ```bash
 pnpm exec wrangler d1 execute DB --env staging --remote --command "SELECT completion_id, attempts, last_error, updated_at FROM games WHERE status != 'complete' ORDER BY updated_at"
 ```
-
-DLQ に移ったメッセージは、原因を直したあとに Cloudflare ダッシュボードの Queues から元の Queue へ送り直せます。consumer は冪等なので、何度送り直しても問題ありません。
 
 ## 既知の制約・今後の課題
 
