@@ -1,5 +1,5 @@
 {
-  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "$schema": "node_modules/wrangler/config-schema.json",
   // Local development settings. `staging` and `production` live under `env`.
   // Bindings are not inherited by environments, so each one declares its own
   // D1 database, R2 bucket, Queue and Durable Object namespace.
