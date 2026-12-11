@@ -224,3 +224,8 @@ export async function waitFor<T>(
     await new Promise((r) => setTimeout(r, 50));
   }
 }
+
+export type ServerMessageOf<M extends "snapshot" | "delta"> = Extract<
+  ServerMessage,
+  { type: "sync"; mode: M }
+>;
