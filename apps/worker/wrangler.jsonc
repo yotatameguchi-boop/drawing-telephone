@@ -1,0 +1,126 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Local development settings. `staging` and `production` live under `env`.
+  // Bindings are not inherited by environments, so each one declares its own
+  // D1 database, R2 bucket, Queue and Durable Object namespace.
+  "name": "drawing-telephone",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "assets": {
+    // The Cloudflare Vite plugin sets the asset directory to the client build output.
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"],
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOM", "class_name": "RoomDO" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomDO"] }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "drawing-telephone-dev",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "drawing-telephone-archive-dev" }],
+  "queues": {
+    "producers": [{ "binding": "COMPLETION_QUEUE", "queue": "drawing-telephone-completions-dev" }],
+    "consumers": [
+      {
+        "queue": "drawing-telephone-completions-dev",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 10,
+        "dead_letter_queue": "drawing-telephone-completions-dev-dlq",
+      },
+    ],
+  },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "WRITE_SECONDS": "45",
+    "DRAW_SECONDS": "90",
+    "ROOM_TTL_HOURS": "24",
+  },
+  // SESSION_SECRET is a secret: `.dev.vars` locally, `wrangler secret put` remotely.
+  "secrets": { "required": ["SESSION_SECRET"] },
+  "env": {
+    "staging": {
+      "name": "drawing-telephone-staging",
+      "durable_objects": {
+        "bindings": [{ "name": "ROOM", "class_name": "RoomDO" }],
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "drawing-telephone-staging",
+          // Replace with the id printed by `wrangler d1 create drawing-telephone-staging`.
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "drawing-telephone-archive-staging" }],
+      "queues": {
+        "producers": [
+          { "binding": "COMPLETION_QUEUE", "queue": "drawing-telephone-completions-staging" },
+        ],
+        "consumers": [
+          {
+            "queue": "drawing-telephone-completions-staging",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 10,
+            "dead_letter_queue": "drawing-telephone-completions-staging-dlq",
+          },
+        ],
+      },
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "WRITE_SECONDS": "45",
+        "DRAW_SECONDS": "90",
+        "ROOM_TTL_HOURS": "24",
+      },
+      "secrets": { "required": ["SESSION_SECRET"] },
+    },
+    "production": {
+      "name": "drawing-telephone-production",
+      "durable_objects": {
+        "bindings": [{ "name": "ROOM", "class_name": "RoomDO" }],
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "drawing-telephone-production",
+          // Replace with the id printed by `wrangler d1 create drawing-telephone-production`.
+          "database_id": "00000000-0000-0000-0000-000000000002",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "r2_buckets": [
+        { "binding": "ARCHIVE", "bucket_name": "drawing-telephone-archive-production" },
+      ],
+      "queues": {
+        "producers": [
+          { "binding": "COMPLETION_QUEUE", "queue": "drawing-telephone-completions-production" },
+        ],
+        "consumers": [
+          {
+            "queue": "drawing-telephone-completions-production",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 10,
+            "dead_letter_queue": "drawing-telephone-completions-production-dlq",
+          },
+        ],
+      },
+      "vars": {
+        "ENVIRONMENT": "production",
+        "WRITE_SECONDS": "45",
+        "DRAW_SECONDS": "90",
+        "ROOM_TTL_HOURS": "24",
+      },
+      "secrets": { "required": ["SESSION_SECRET"] },
+    },
+  },
+}

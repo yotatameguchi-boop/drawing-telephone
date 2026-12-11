@@ -1,0 +1,35 @@
+{
+  "name": "drawing-telephone",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @dt/web dev",
+    "build": "pnpm --filter @dt/web build",
+    "build:staging": "pnpm --filter @dt/web build:staging",
+    "build:production": "pnpm --filter @dt/web build:production",
+    "deploy:staging": "pnpm --filter @dt/web deploy:staging",
+    "deploy:production": "pnpm --filter @dt/web deploy:production",
+    "cf-typegen": "pnpm --filter @dt/worker cf-typegen",
+    "db:migrate:local": "pnpm --filter @dt/worker db:migrate:local",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @dt/worker test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build:production"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "wrangler": "^4.173.1"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@dt/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "build:staging": "tsc -b && CLOUDFLARE_ENV=staging vite build",
+    "build:production": "tsc -b && CLOUDFLARE_ENV=production vite build",
+    "preview": "vite build && vite preview",
+    "deploy:staging": "pnpm build:staging && wrangler deploy",
+    "deploy:production": "pnpm build:production && wrangler deploy",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "@dt/protocol": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.2"
+  }
+}
