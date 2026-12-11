@@ -45,7 +45,7 @@
           "binding": "DB",
           "database_name": "drawing-telephone-staging",
           // Replace with the id printed by `wrangler d1 create drawing-telephone-staging`.
-          "database_id": "00000000-0000-0000-0000-000000000001",
+          "database_id": "ca9fec13-4be7-4553-b3b0-1a52fc3159eb",
           "migrations_dir": "migrations",
         },
       ],
