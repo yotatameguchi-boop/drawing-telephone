@@ -109,7 +109,10 @@ export async function handleQueue(
   for (const message of batch.messages) {
     const parsed = completionMessageSchema.safeParse(message.body);
     if (!parsed.success) {
-      log("error", "archive.invalid_message", { id: message.id, issues: parsed.error.issues });
+      log("error", "archive.invalid_message", {
+        id: message.id,
+        issues: parsed.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`),
+      });
       message.ack();
       continue;
     }
