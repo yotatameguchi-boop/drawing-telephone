@@ -1,8 +1,8 @@
 # リアルタイムお絵描き伝言ゲーム（MVP）
 
-### ▶ いますぐ遊ぶ：**[drawing-telephone-staging.yota-apps.workers.dev](https://drawing-telephone-staging.yota-apps.workers.dev)**
+### ▶ いますぐ遊ぶ：**[drawing-telephone-production.yota-apps.workers.dev](https://drawing-telephone-production.yota-apps.workers.dev)**
 
-スマホでもパソコンでも、このリンクを開いて「部屋をつくる」を押すだけ。表示された QR をみんなで読みこめば、自動でチームに分かれて遊べます。
+スマホでもパソコンでも、このリンクを開いて「部屋をつくる」を押すだけ。表示された QR をみんなで読みこめば、自動でチームに分かれて遊べます。（試験用：[staging](https://drawing-telephone-staging.yota-apps.workers.dev)）
 
 お題 → 絵 → 答え → 絵… と回していく伝言ゲームです。1つのQRコードを読むだけで参加でき、サーバーが自動でチームに振り分けて**チーム対抗戦**ができます（1チーム2〜8人、最大4チーム）。描いている絵は同じ部屋の全員にリアルタイムで配信されます。ゲームが終わると結果と画像を保存し、あとから結果画面で見返せます。
 

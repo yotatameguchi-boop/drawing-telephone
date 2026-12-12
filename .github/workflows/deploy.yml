@@ -63,3 +63,14 @@ jobs:
           fi
       - name: Deploy to ${{ matrix.environment }}
         run: bash scripts/deploy.sh ${{ matrix.environment }}
+      - name: Smoke test
+        env:
+          URL: https://drawing-telephone-${{ matrix.environment }}.yota-apps.workers.dev
+        run: |
+          for i in 1 2 3 4 5 6; do curl -fsS "$URL/api/health" >/dev/null && break; sleep 5; done
+          curl -fsS "$URL/api/health" | tee /dev/stderr | grep -q '"environment":"${{ matrix.environment }}"'
+          # SESSION_SECRET と D1 が使えることを、部屋を1つ作って確かめる（24時間で自動削除）
+          curl -fsS -X POST "$URL/api/rooms" -H 'content-type: application/json' \
+            -d '{"name":"smoke-test","teamCount":1}' | grep -q '"code"'
+          curl -fsS "$URL/" | grep -q '<div id="root"'
+          echo "OK: $URL"
