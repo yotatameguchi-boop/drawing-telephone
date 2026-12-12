@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
 
 /** Minimal History API router; the app has three routes. */
-export function navigate(path: string): void {
-  history.pushState(null, "", path);
+export function navigate(path: string, options: { replace?: boolean } = {}): void {
+  if (options.replace) history.replaceState(null, "", path);
+  else history.pushState(null, "", path);
   dispatchEvent(new PopStateEvent("popstate"));
 }
 

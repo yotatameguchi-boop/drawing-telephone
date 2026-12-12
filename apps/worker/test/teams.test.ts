@@ -71,6 +71,23 @@ describe("team assignment", () => {
   });
 });
 
+describe("rename", () => {
+  it("lets players change their own name in the lobby only", async () => {
+    const { clients, creds } = await twoTeams();
+    clients[0]!.send({ type: "rename", name: "  司会  " });
+    const events = await Promise.all(clients.map((c) => c.event("player_renamed")));
+    for (const e of events) expect(e).toMatchObject({ playerId: creds[0]!.playerId, name: "司会" });
+    expect((await resync(clients[3]!)).players[0]!.name).toBe("司会");
+
+    clients[1]!.send({ type: "rename", name: " " });
+    expect((await clients[1]!.error()).code).toBe("bad_request");
+
+    await startGame(clients);
+    clients[1]!.send({ type: "rename", name: "Bobby" });
+    expect((await clients[1]!.error()).code).toBe("invalid_state");
+  });
+});
+
 describe("team streams", () => {
   it("streams drawings only to the drawer's team, with gapless seq per stream", async () => {
     const { clients, creds } = await twoTeams();

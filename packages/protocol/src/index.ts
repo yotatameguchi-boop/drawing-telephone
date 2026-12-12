@@ -213,6 +213,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("start") }),
   z.object({ type: z.literal("set_teams"), teamCount: teamCountSchema }),
+  /** Changes your own display name while still in the lobby. */
+  z.object({ type: z.literal("rename"), name: playerNameSchema }),
   z.object({
     type: z.literal("stroke"),
     round: roundSchema,
@@ -261,6 +263,7 @@ export interface PublicPlayer {
  */
 export type RoomEventBody =
   | { type: "player_joined"; player: PublicPlayer }
+  | { type: "player_renamed"; playerId: string; name: string }
   | { type: "presence"; playerId: string; connected: boolean }
   | { type: "teams_changed"; teamCount: number }
   | { type: "game_started"; completionId: string; roundCount: number }

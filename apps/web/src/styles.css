@@ -1608,3 +1608,29 @@ input:disabled {
     display: none;
   }
 }
+
+/* Lobby: own name and past games ---------------------------------------- */
+.btn-small {
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.name-editor {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+.name-editor input {
+  max-width: 14em;
+}
+.lobby .history {
+  margin-top: 18px;
+}
+.lobby .history summary {
+  cursor: pointer;
+  font-weight: 700;
+  margin-bottom: 10px;
+}

@@ -353,6 +353,8 @@ export class RoomDO extends DurableObject<Env> {
         return this.startGame(playerId);
       case "set_teams":
         return this.setTeams(playerId, msg.teamCount);
+      case "rename":
+        return this.rename(playerId, msg.name);
       case "stroke":
         return this.addStroke(playerId, msg.round, msg.batchId, msg.segments);
       case "clear":
@@ -364,6 +366,16 @@ export class RoomDO extends DurableObject<Env> {
       case "view_chains":
         return this.viewChains(ws, msg.chains);
     }
+  }
+
+  /** A player changes their own display name; only allowed before the game starts. */
+  private rename(playerId: string, name: string): void {
+    const state = this.requireState();
+    if (state.status !== "lobby") throw new ClientError("invalid_state", "already started");
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE players SET name = ? WHERE id = ?", name, playerId);
+    });
+    this.appendEvent({ type: "player_renamed", playerId, name });
   }
 
   /** Host changes the number of teams; everyone is re-dealt in join order. */

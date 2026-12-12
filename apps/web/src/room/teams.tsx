@@ -6,7 +6,9 @@ import {
   type ChainSummary,
   type RoomSnapshot,
 } from "@dt/protocol";
+import { loadHistory, saveName } from "../api";
 import { DrawingView } from "../canvas/DrawingView";
+import { navigate } from "../router";
 import { Avatar, QrCode, TeamBadge, TimerRing, WaitingDots, teamColor, teamName } from "../ui";
 import { useCountdown } from "./useCountdown";
 import type { RoomConnection } from "./useRoom";
@@ -76,6 +78,7 @@ export function Lobby({ conn, snapshot }: { conn: RoomConnection; snapshot: Room
         </div>
       </div>
 
+      <NameEditor conn={conn} snapshot={snapshot} />
       {isHost && <TeamCountPicker conn={conn} snapshot={snapshot} />}
 
       <div className={`team-columns team-columns-${teamCount}`}>
@@ -132,7 +135,86 @@ export function Lobby({ conn, snapshot }: { conn: RoomConnection; snapshot: Room
           <WaitingDots />
         </p>
       )}
+      {isHost && <History />}
     </div>
+  );
+}
+
+/** Lets each player fix their own name before the game starts. */
+function NameEditor({ conn, snapshot }: { conn: RoomConnection; snapshot: RoomSnapshot }) {
+  const me = snapshot.players.find((p) => p.id === snapshot.you.playerId);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  if (!me) return null;
+  if (!editing) {
+    return (
+      <p className="name-editor">
+        あなたの名前：<strong>{me.name}</strong>
+        <button
+          type="button"
+          className="btn btn-small"
+          onClick={() => {
+            setName(me.name);
+            setEditing(true);
+          }}
+        >
+          ✏️ かえる
+        </button>
+      </p>
+    );
+  }
+  return (
+    <form
+      className="name-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = name.trim();
+        if (trimmed && trimmed !== me.name) {
+          conn.send({ type: "rename", name: trimmed });
+          saveName(trimmed);
+        }
+        setEditing(false);
+      }}
+    >
+      <input
+        value={name}
+        maxLength={LIMITS.nameMaxLength}
+        onChange={(e) => setName(e.target.value)}
+        aria-label="あなたの名前"
+        autoFocus
+        required
+      />
+      <button type="submit" className="btn btn-small btn-cyan" disabled={!name.trim()}>
+        OK
+      </button>
+    </form>
+  );
+}
+
+/** Results of games played on this device. */
+function History() {
+  const history = loadHistory();
+  if (history.length === 0) return null;
+  return (
+    <details className="history">
+      <summary>📚 これまでの結果（{history.length}）</summary>
+      <ul>
+        {history.map((h) => (
+          <li key={h.completionId}>
+            <a
+              href={`/games/${h.completionId}`}
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(`/games/${h.completionId}`);
+              }}
+            >
+              <span className="history-code">{h.code}</span>
+              {new Date(h.finishedAt).toLocaleString()}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

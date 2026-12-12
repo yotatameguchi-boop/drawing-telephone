@@ -12,6 +12,11 @@ export function applyEvent(snap: RoomSnapshot, event: RoomEvent): RoomSnapshot {
         );
       }
       break;
+    case "player_renamed":
+      next.players = snap.players.map((p) =>
+        p.id === event.playerId ? { ...p, name: event.name } : p,
+      );
+      break;
     case "presence":
       next.players = snap.players.map((p) =>
         p.id === event.playerId ? { ...p, connected: event.connected } : p,
