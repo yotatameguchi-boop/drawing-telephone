@@ -1,0 +1,65 @@
+# main に push すると、チェック → staging → production の順に Cloudflare へデプロイします。
+# 必要な設定: リポジトリの Settings → Secrets and variables → Actions に
+#   CLOUDFLARE_API_TOKEN（必須）を登録する。SESSION_SECRET は任意（未登録なら初回に自動生成）。
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check && pnpm lint && pnpm typecheck && pnpm test
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      # staging が失敗したら production には進まない
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        environment: [staging, production]
+    environment:
+      name: ${{ matrix.environment }}
+      url: https://drawing-telephone-${{ matrix.environment }}.yota-apps.workers.dev
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Check token
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN が未登録です（Settings → Secrets and variables → Actions）"
+            exit 1
+          fi
+      - name: Deploy to ${{ matrix.environment }}
+        run: bash scripts/deploy.sh ${{ matrix.environment }}

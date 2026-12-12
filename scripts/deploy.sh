@@ -57,10 +57,14 @@ WRANGLER=("$WORKER_DIR/node_modules/.bin/wrangler")
 cd "$WORKER_DIR"
 
 step "Cloudflare にログイン"
-if ! "${WRANGLER[@]}" whoami 2>/dev/null | grep -q "associated with the email"; then
-  "${WRANGLER[@]}" login
+if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  # GitHub Actions などでは API トークンで認証する（ブラウザでのログインはしない）
+  "${WRANGLER[@]}" whoami --json >/dev/null || fail "CLOUDFLARE_API_TOKEN が無効です"
+  echo "API トークンで認証しました"
+else
+  "${WRANGLER[@]}" whoami --json >/dev/null 2>&1 || "${WRANGLER[@]}" login
+  "${WRANGLER[@]}" whoami | grep -E "email|Account" || true
 fi
-"${WRANGLER[@]}" whoami | grep -E "email|Account" || true
 
 # --- D1 ---------------------------------------------------------------------
 step "D1: $DB_NAME"
@@ -89,14 +93,32 @@ node -e '
 ' "$CONFIG" "$PLACEHOLDER_ID" "$DB_ID"
 
 # --- secret -----------------------------------------------------------------
+# 優先順位: 環境変数 SESSION_SECRET → このマシンに保存済みの値 → Worker に登録済み → 新規生成
 step "SESSION_SECRET"
-if [ ! -f "$SECRETS_FILE" ]; then
-  # このマシンだけに保存（.gitignore 済み）。同じ値を使い続けるため再生成しない
-  node -e 'console.log(JSON.stringify({SESSION_SECRET: require("crypto").randomBytes(32).toString("base64url")}))' >"$SECRETS_FILE"
+DEPLOY_SECRETS=()
+has_remote_secret() {
+  "${WRANGLER[@]}" secret list --env "$ENV_NAME" --format json 2>/dev/null |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.exit(JSON.parse(s.slice(s.indexOf("["))).some(x=>x.name==="SESSION_SECRET")?0:1)}catch{process.exit(1)}})'
+}
+write_secret_file() {
+  node -e 'console.log(JSON.stringify({SESSION_SECRET: process.argv[1] || require("crypto").randomBytes(32).toString("base64url")}))' "${1:-}" >"$SECRETS_FILE"
   chmod 600 "$SECRETS_FILE"
-  echo "新しい secret を生成しました（${SECRETS_FILE}）"
+}
+if [ -n "${SESSION_SECRET:-}" ]; then
+  SECRETS_FILE="$(mktemp)"
+  write_secret_file "$SESSION_SECRET"
+  DEPLOY_SECRETS=(--secrets-file "$SECRETS_FILE")
+  echo "環境変数の SESSION_SECRET を使います"
+elif [ -f "$SECRETS_FILE" ]; then
+  DEPLOY_SECRETS=(--secrets-file "$SECRETS_FILE")
+  echo "保存済みの secret を使います（${SECRETS_FILE}）"
+elif has_remote_secret; then
+  echo "Worker に登録済みの secret をそのまま使います"
 else
-  echo "既存の secret を使います（${SECRETS_FILE}）"
+  if [ -n "${CI:-}" ]; then SECRETS_FILE="$(mktemp)"; fi
+  write_secret_file
+  DEPLOY_SECRETS=(--secrets-file "$SECRETS_FILE")
+  echo "新しい secret を生成して登録します"
 fi
 
 # --- migration / build / deploy ---------------------------------------------
@@ -108,6 +130,6 @@ cd "$WEB_DIR"
 CLOUDFLARE_ENV="$ENV_NAME" "${PNPM[@]}" exec vite build
 
 step "デプロイ"
-"${WRANGLER[@]}" deploy --secrets-file "$SECRETS_FILE"
+"${WRANGLER[@]}" deploy ${DEPLOY_SECRETS[@]+"${DEPLOY_SECRETS[@]}"}
 
 printf '\n\033[1;32m✔ デプロイ完了！ 上に表示された https://…workers.dev の URL を開いてください\033[0m\n'

@@ -181,6 +181,17 @@ secret はソースコードにも `wrangler.jsonc` にも書きません。ロ�
 
 コマンドは `apps/worker` で実行します。ここでは staging の例を示します。production は `staging` を `production` に読み替えてください。最初に `pnpm exec wrangler login` が必要です。
 
+### 自動デプロイ（GitHub Actions）
+
+`main` に push すると、チェック → staging → production の順に自動でデプロイします（`.github/workflows/deploy.yml`）。最初に一度だけ、GitHub のリポジトリの **Settings → Secrets and variables → Actions → New repository secret** で次を登録してください。
+
+| 名前                   | 必須 | 中身                                                                                                |
+| ---------------------- | ---- | --------------------------------------------------------------------------------------------------- |
+| `CLOUDFLARE_API_TOKEN` | 必須 | Cloudflare の API トークン（テンプレート「Edit Cloudflare Workers」に **D1: Edit** を追加）         |
+| `SESSION_SECRET`       | 任意 | 16文字以上のランダムな文字列。未登録なら、Worker に登録済みの値を使い、なければ初回に自動生成します |
+
+D1 の作成、migration の適用、`SESSION_SECRET` の登録、workers.dev の有効化まで `scripts/deploy.sh` が行うので、トークンを登録すれば push だけで遊べる状態になります。
+
 ### かんたんデプロイ（おすすめ）
 
 次の1コマンドで、ログイン → D1 の作成 → `wrangler.jsonc` の `database_id` の書き換え → `SESSION_SECRET` の生成 → migration の適用 → ビルド → デプロイ までを行います。何度実行しても安全です。
